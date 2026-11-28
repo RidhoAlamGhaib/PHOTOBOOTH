@@ -12,7 +12,8 @@ extra shift in face widths (dy < 0 = up), along the face's own tilt. rot:
 extra tilt in degrees (optional). category: group name for the picker tabs.
 New stickers need no code: add the PNG and a line in stickers.json.
 
-Faces come from effects.detect_faces (YuNet: eyes, nose, mouth corners).
+Faces come from find_faces: YuNet boxes, eyes / nose / mouth from the MediaPipe
+face mesh when available (follows a tilted head), else YuNet's own points.
 LiveTracker smooths positions between camera frames so stickers don't jitter.
 """
 
@@ -85,6 +86,49 @@ def categories():
         if c not in out:
             out.append(c)
     return out
+
+
+def faces_from_mesh(meshes):
+    """Sticker face dicts from face-mesh points (478 x 2 arrays, e.g. what the
+    beauty filter already found for this frame): no second detection needed."""
+    out = []
+    for pts in meshes or []:
+        if pts is None or len(pts) < 474:
+            continue
+        x0, y0 = float(pts[:, 0].min()), float(pts[:, 1].min())
+        x1, y1 = float(pts[:, 0].max()), float(pts[:, 1].max())
+        p = lambda i: (float(pts[i][0]), float(pts[i][1]))
+        out.append(dict(box=(x0, y0, x1 - x0, y1 - y0), eyes=[p(468), p(473)], nose=p(4),
+                        mouth=[p(61), p(291)]))
+    out.sort(key=lambda f: -f["box"][2] * f["box"][3])
+    return out
+
+
+def find_faces(img):
+    """Faces for stickers: YuNet finds them, then (when MediaPipe is there) the
+    face mesh gives the eyes / nose / mouth, which follow a tilted head much
+    better than YuNet's own points. Same dicts as effects.detect_faces."""
+    faces = detect_faces(img)
+    if not faces:
+        return faces
+    try:
+        import beauty
+        if not beauty.AVAILABLE:
+            return faces
+    except Exception:
+        return faces
+    out = []
+    for f in faces[:8]:
+        try:
+            pts = beauty.mesh_for_box(img, f["box"])
+        except Exception:
+            pts = None
+        if pts is None or len(pts) < 474:
+            out.append(f)
+            continue
+        p = lambda i: (float(pts[i][0]), float(pts[i][1]))
+        out.append(dict(f, eyes=[p(468), p(473)], nose=p(4), mouth=[p(61), p(291)]))
+    return out + faces[8:]
 
 
 def find(sticker_id):
@@ -181,7 +225,7 @@ def draw(img_bgr, sticker_id, faces=None):
         return img_bgr
     if faces is None:
         try:
-            faces = detect_faces(img_bgr)
+            faces = find_faces(img_bgr)
         except Exception as e:
             LOG.warning(f"[STICKER] face detection failed: {e}")
             return img_bgr
@@ -223,14 +267,16 @@ class LiveTracker:
             return k * a + (1 - k) * b
         return {key: mix(old[key], new[key]) for key in new if key in old}
 
-    def faces(self, frame):
+    def faces(self, frame, found=None):
+        """found: faces already detected for this frame (skips detection)."""
         self._n += 1
-        if self._n % self.every and self._tracks:
-            return [t["face"] for t in self._tracks]
-        try:
-            found = detect_faces(frame)
-        except Exception:
-            found = []
+        if found is None:
+            if self._n % self.every and self._tracks:
+                return [t["face"] for t in self._tracks]
+            try:
+                found = find_faces(frame)
+            except Exception:
+                found = []
         used = set()
         for t in self._tracks:
             cx, cy = self._center(t["face"])
@@ -266,7 +312,7 @@ class LiveTracker:
         self._tracks += [{"face": f, "miss": 0} for i, f in enumerate(found) if i not in used]
         return [t["face"] for t in self._tracks]
 
-    def draw(self, frame, sticker_id):
+    def draw(self, frame, sticker_id, found=None):
         if not sticker_id:
             return frame
-        return draw(frame, sticker_id, self.faces(frame))
+        return draw(frame, sticker_id, self.faces(frame, found))

@@ -3115,6 +3115,8 @@ class MainWindow(QMainWindow):
         self._cleanup_timer.timeout.connect(self._run_cleanup)
         self._cleanup_timer.start()
         QTimer.singleShot(20000, self._run_cleanup)
+        # Face model for stickers / beauty: load it in the background now.
+        QTimer.singleShot(3000, lambda: threading.Thread(target=beauty.warm_up, daemon=True).start())
         # Website connection: hidden browser (BOOTH_SITE_URL) or plain HTTPS (SESSIONS_URL).
         self.web_bridge = None
         self._db_flushing = False
@@ -5844,6 +5846,7 @@ class MainWindow(QMainWindow):
                 self._fit_capture_layout()
                 w, h = self.preview_label.width(), self.preview_label.height()
         fx_t0 = time.perf_counter()
+        mesh_faces = None                  # beauty's face mesh for this frame, reused by stickers
         if getattr(self, "beauty_on", False) and _beauty_on("live"):
             # Retouch at about the size shown (fast), only what the guest sees;
             # smaller still when this PC can't keep up (see _live_cap below).
@@ -5858,13 +5861,16 @@ class MainWindow(QMainWindow):
                 faces = beauty.find_faces(frame, live=True)          # every other frame
                 self._bty_faces, self._bty_shape = faces, frame.shape
             frame = beauty.beautify(frame, _beauty_level(), faces=faces, live=True)
+            mesh_faces = faces
         sid = getattr(self, "sticker_id", "")
         if sid and _stickers_on("live"):
             if max(frame.shape[:2]) > getattr(self, "_live_cap", 1280):
                 fs = getattr(self, "_live_cap", 1280) / float(max(frame.shape[:2]))
                 frame = cv2.resize(frame, (max(1, int(frame.shape[1] * fs)), max(1, int(frame.shape[0] * fs))),
                                    interpolation=cv2.INTER_AREA)
-            frame = self._stk_tracker.draw(frame, sid)      # what the guest sees, not saved
+                mesh_faces = None                            # points were for the bigger frame
+            found = stickers.faces_from_mesh(mesh_faces) if mesh_faces is not None else None
+            frame = self._stk_tracker.draw(frame, sid, found)   # what the guest sees, not saved
         fx_dt = time.perf_counter() - fx_t0
         if fx_dt > 0.002:
             # Effects time per frame (smoothed). Over ~45 ms the live view would
@@ -7889,7 +7895,7 @@ class MainWindow(QMainWindow):
             fhit = fcache.get(id(frame))
             if fhit is None or fhit[0] is not base:
                 try:
-                    fhit = (base, detect_faces(base))      # once per photo, not per sticker
+                    fhit = (base, stickers.find_faces(base))   # once per photo, not per sticker
                 except Exception as e:
                     LOG.warning(f"[STICKER] face detection failed: {e}")
                     fhit = (base, [])

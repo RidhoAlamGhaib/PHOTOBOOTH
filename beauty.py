@@ -126,6 +126,16 @@ def _get_engine():
     return _engine or None
 
 
+def warm_up():
+    """Load the face model now (background thread at start-up), so the first
+    sticker / beauty frame doesn't stall the live view."""
+    if not AVAILABLE:
+        return
+    with _lock:
+        _get_engine()
+    LOG.info("[BEAUTY] face model loaded")
+
+
 def _mesh_points(rgb, live=False):
     """[478 x 2 point array in rgb's pixels] per face found in an RGB image."""
     h, w = rgb.shape[:2]
@@ -165,25 +175,39 @@ def find_faces(img_bgr, live=False, max_side=960):
         return [p / s for p in _mesh_points(cv2.cvtColor(small, cv2.COLOR_BGR2RGB), live)] \
             if boxes is None else []
     out = []
-    for (bx, by, bw, bh) in boxes[:8]:
-        side = 1.9 * max(bw, bh)
-        cx, cy = bx + bw / 2.0, by + bh / 2.0
-        x0, y0 = int(max(0, cx - side / 2)), int(max(0, cy - side / 2))
-        x1, y1 = int(min(w, cx + side / 2)), int(min(h, cy + side / 2))
-        if x1 - x0 < 24 or y1 - y0 < 24:
-            continue
-        crop = img_bgr[y0:y1, x0:x1]
-        cs = min(1.0, 384.0 / max(crop.shape[:2]))
-        if cs < 1:
-            crop = cv2.resize(crop, (max(1, int(crop.shape[1] * cs)), max(1, int(crop.shape[0] * cs))),
-                              interpolation=cv2.INTER_AREA)
-        found = _mesh_points(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
-        if found:
-            # The face nearest the crop's centre is this box's face.
-            c = np.array([crop.shape[1] / 2.0, crop.shape[0] / 2.0], np.float32)
-            pts = min(found, key=lambda p: float(np.linalg.norm(p.mean(axis=0) - c)))
-            out.append(pts / cs + np.array([x0, y0], np.float32))
+    for box in boxes[:8]:
+        pts = mesh_for_box(img_bgr, box)
+        if pts is not None:
+            out.append(pts)
     return out
+
+
+def mesh_for_box(img_bgr, box):
+    """478 x 2 points of the face in box (x, y, w, h), or None. The mesh runs on a
+    crop around the box (also for tilted heads, where box detectors' own eye
+    points are poor)."""
+    if not AVAILABLE or img_bgr is None or img_bgr.size == 0:
+        return None
+    h, w = img_bgr.shape[:2]
+    bx, by, bw, bh = box
+    side = 1.9 * max(bw, bh)
+    cx, cy = bx + bw / 2.0, by + bh / 2.0
+    x0, y0 = int(max(0, cx - side / 2)), int(max(0, cy - side / 2))
+    x1, y1 = int(min(w, cx + side / 2)), int(min(h, cy + side / 2))
+    if x1 - x0 < 24 or y1 - y0 < 24:
+        return None
+    crop = img_bgr[y0:y1, x0:x1]
+    cs = min(1.0, 384.0 / max(crop.shape[:2]))
+    if cs < 1:
+        crop = cv2.resize(crop, (max(1, int(crop.shape[1] * cs)), max(1, int(crop.shape[0] * cs))),
+                          interpolation=cv2.INTER_AREA)
+    found = _mesh_points(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+    if not found:
+        return None
+    # The face nearest the crop's centre is this box's face.
+    c = np.array([crop.shape[1] / 2.0, crop.shape[0] / 2.0], np.float32)
+    pts = min(found, key=lambda p: float(np.linalg.norm(p.mean(axis=0) - c)))
+    return pts / cs + np.array([x0, y0], np.float32)
 
 
 # ------------------------------------------------------------------ helpers

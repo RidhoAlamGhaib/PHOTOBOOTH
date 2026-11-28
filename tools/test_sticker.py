@@ -29,7 +29,7 @@ def main():
         return 1
     stickers._catalog = None                          # re-read stickers.json every run
     wanted = sys.argv[2:] or [s["id"] for s in stickers.catalog()]
-    faces = detect_faces(img)
+    faces = stickers.find_faces(img)
     print(f"{len(faces)} face(s) found")
     if not faces:
         print("No face: try a brighter photo, facing the camera.")
