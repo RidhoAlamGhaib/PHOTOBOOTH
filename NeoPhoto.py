@@ -2581,6 +2581,8 @@ class GDriveUploader:
                     if not f.get("trashed") and (f.get("capabilities") or {}).get("canAddChildren"):
                         got = want
                 except Exception as e:
+                    if self._net_error(e):
+                        raise                   # offline: decide nothing (not cached)
                     LOG.info(f"[GDRIVE] folder_id {want}: {e}")
                 if not got:
                     LOG.warning(f"[GDRIVE] folder_id {want} can't be used by this app (a folder made "
@@ -2702,7 +2704,7 @@ class GDriveUploader:
         except Exception as e:
             LOG.error(f"[CLEANUP] Drive folder unavailable: {e}")
             return 0, 0
-        cutoff = (datetime.datetime.utcnow()
+        cutoff = (datetime.datetime.now(datetime.timezone.utc)
                   - datetime.timedelta(days=older_than_days)).strftime("%Y-%m-%dT%H:%M:%S")
         q = (f"'{parent}' in parents and trashed = false and "
              f"mimeType = 'application/vnd.google-apps.folder' and createdTime < '{cutoff}'")
