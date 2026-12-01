@@ -2493,8 +2493,12 @@ def cleanup_local_storage(local_days, logs_days):
 
 
 class GDriveUploader:
+    """Google Drive uploads with the saved login (oauth_token.json). The browser
+    sign-in only opens when asked (interactive=True: Menu Admin > Login Google
+    Drive), never in the middle of a session: without a working login an upload
+    just fails (the photos are still printed and saved)."""
     SCOPES = ["https://www.googleapis.com/auth/drive.file"]
-    def __init__(self, client_secrets_path, folder_id, token_path="oauth_token.json"):
+    def __init__(self, client_secrets_path, folder_id, token_path="oauth_token.json", interactive=False):
         cs = Path(client_secrets_path)
         if not cs.is_absolute():
             cs = BASE_DIR / cs
@@ -2506,6 +2510,7 @@ class GDriveUploader:
         self.token_path          = tp
         self._service            = None
         self._error              = None
+        self.interactive         = interactive
 
     def _ensure_service(self):
         if self._service is not None or self._error is not None:
@@ -2526,8 +2531,12 @@ class GDriveUploader:
                 if creds and creds.expired and creds.refresh_token:
                     try:
                         creds.refresh(Request())
-                    except Exception:
+                    except Exception as e:
+                        LOG.warning(f"[GDRIVE] saved login no longer works ({e}); "
+                                    f"sign in again: Menu Admin > Login Google Drive")
                         creds = None
+                if not creds and not self.interactive:
+                    raise RuntimeError("Google Drive belum login (Menu Admin > Login Google Drive)")
                 if not creds:
                     if not Path(self.client_secrets_path).exists():
                         raise FileNotFoundError(
@@ -2544,6 +2553,17 @@ class GDriveUploader:
         except Exception as e:
             self._error = f"GDrive OAuth failed: {e}"
             LOG.error(f"[GDRIVE] {self._error}")
+
+    def account(self):
+        """Email of the signed-in Google account (or "")."""
+        self._ensure_service()
+        if self._service is None:
+            return ""
+        try:
+            about = self._service.about().get(fields="user(emailAddress)").execute()
+            return str((about.get("user") or {}).get("emailAddress") or "")
+        except Exception:
+            return ""
 
     def upload_file(self, local_path, remote_name=None, make_public=True, parent_id=None):
         self._ensure_service()
@@ -9243,8 +9263,13 @@ class MainWindow(QMainWindow):
             close_overlay()
             self.close()
 
+        def gdrive_login():
+            close_overlay()
+            self._gdrive_login()
+
         for text, fn, primary, enabled in (
                 ("\u2699  Buka Setting", open_settings, True, at_home),
+                ("Login Google Drive", gdrive_login, False, at_home),
                 ("Keluar Aplikasi", quit_app, False, True),
                 ("Batal", close_overlay, False, True)):
             b = QPushButton(text)
@@ -9275,6 +9300,42 @@ class MainWindow(QMainWindow):
         dim.show()
         dim.raise_()
         QTimer.singleShot(30000, lambda: self._exit_overlay is dim and close_overlay())
+
+    def _gdrive_login(self):
+        """Menu Admin > Login Google Drive: open the browser sign-in now (on purpose,
+        with nobody in a session) and save oauth_token.json."""
+        cfg = _load_gdrive_config()
+        tok = Path(cfg.get("token_path", "oauth_token.json"))
+        tok = tok if tok.is_absolute() else BASE_DIR / tok
+        home = self.stack.widget(self.SCREEN_HOME)
+        self._show_popup(home, "Login Google Drive",
+                         "Browser terbuka sebentar lagi. Login dengan akun Google yang punya folder Drive, "
+                         "lalu kembali ke aplikasi ini.")
+
+        def work():
+            try:
+                old = tok.with_suffix(".json.old")
+                if tok.exists():
+                    tok.replace(old)                       # force a fresh sign-in
+                up = GDriveUploader(cfg.get("client_secrets_path", "client_secret.json"),
+                                    cfg.get("folder_id", ""), cfg.get("token_path", "oauth_token.json"),
+                                    interactive=True)
+                email = up.account()
+                if up._service is None:
+                    if old.exists() and not tok.exists():
+                        old.replace(tok)                   # keep the previous login
+                    msg = ("Login gagal", f"{up._error or 'tidak diketahui'}")
+                else:
+                    if old.exists():
+                        old.unlink()
+                    LOG.info(f"[GDRIVE] signed in as {email or '?'}; token saved to {tok}")
+                    msg = ("Google Drive tersambung",
+                           f"Akun: {email or '-'}\nToken tersimpan di {tok.name}. Copy file ini (dan "
+                           f"client_secret.json) ke mesin lain supaya tidak perlu login lagi.")
+            except Exception as e:
+                msg = ("Login gagal", str(e))
+            self._ui(lambda: self._show_popup(self.stack.widget(self.SCREEN_HOME), *msg))
+        threading.Thread(target=work, daemon=True).start()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
