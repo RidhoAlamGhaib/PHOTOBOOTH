@@ -33,6 +33,7 @@ from effects import EFFECT_IDS, EFFECT_LABELS, apply_effect, detect_faces
 import dnp_status
 import stickers
 import beauty
+import fotobareng
 from looks import LOOK_IDS, LOOK_LABELS, apply_look
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton,
@@ -325,6 +326,11 @@ _FALLBACK_DEFAULTS = {
     # on the frame screen guests add extra stickers anywhere on the print.
     # video = also on the behind-the-scene / moving-picture videos; soft_file =
     # the saved / uploaded photos have them too (the print always has them).
+    # Foto bareng: a PNG co-star (foto_bareng/<set>/) in the live view and in the
+    # photos; guests pick a set (or none) next to the stickers.
+    "foto_bareng": {
+        "enabled": True,
+    },
     "stickers": {
         "enabled": True,
         "live": True,
@@ -543,6 +549,7 @@ SETTINGS_SPEC = [
         ("stickers.live", "Sticker live di kamera", "choice", _YES_NO),
         ("stickers.video", "Sticker di video BTS & moving", "choice", _YES_NO),
         ("stickers.soft_file", "Sticker di soft file (foto yang disimpan & di-upload)", "choice", _YES_NO),
+        ("foto_bareng.enabled", "Foto bareng (PNG di live view & foto)", "choice", _YES_NO),
     ]),
     ("Cetak & upload", [
         ("printing.enabled", "Cetak foto", "choice", _YES_NO),
@@ -2108,6 +2115,16 @@ def _continuous():
     """capture.mode = continuous: all poses back to back, pick at the end."""
     return str((CONFIG.get("capture", {}) or {}).get("mode", "normal")).strip().lower() \
         in ("continuous", "beruntun", "burst")
+
+
+def _fb_on():
+    """Foto bareng available: switched on and at least one set in foto_bareng/."""
+    return bool((CONFIG.get("foto_bareng", {}) or {}).get("enabled", True)) and bool(fotobareng.sets())
+
+
+def _side_panel_on():
+    """Live view has the side panel (stickers and / or foto bareng)."""
+    return _stickers_on("live") or _fb_on()
 
 
 def _sticker_soft_file():
@@ -3989,10 +4006,54 @@ class MainWindow(QMainWindow):
         cap_title.setStyleSheet(f"color: {COLORS['ink_soft']}; font-size: 14px; font-weight: 800; "
                                 f"letter-spacing: 3px; background: transparent;")
         cap_col.addWidget(cap_title)
-        self._cap_picker = self._sticker_picker(self.cap_sticker_bar, cap_col, icon=56, btn_w=96,
+        # Two pages: face stickers and foto bareng (co-star PNG), switched by two tabs.
+        tab_row = QHBoxLayout()
+        tab_row.setSpacing(6)
+        self._side_tabs = {}
+        for key, text in (("sticker", "Sticker"), ("bareng", "Foto Bareng")):
+            t = QPushButton(text)
+            t.setCheckable(True)
+            t.setFocusPolicy(Qt.NoFocus)
+            t.setCursor(Qt.PointingHandCursor)
+            t.setFixedHeight(38)
+            t.setMinimumWidth(10)
+            t.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            t.setStyleSheet(f"""
+                QPushButton {{ background: {COLORS['card']}; color: {COLORS['ink']};
+                               border: 1px solid {COLORS['border']}; border-radius: 19px;
+                               font-size: 14px; font-weight: 800; }}
+                QPushButton:checked {{ background: {COLORS['ink']}; color: white;
+                                       border: 1px solid {COLORS['ink']}; }}""")
+            t.clicked.connect(partial(self._show_side_tab, key))
+            tab_row.addWidget(t, 1)
+            self._side_tabs[key] = t
+        self._side_tab_row = QWidget(self.cap_sticker_bar)
+        self._side_tab_row.setStyleSheet("background: transparent;")
+        self._side_tab_row.setLayout(tab_row)
+        tab_row.setContentsMargins(0, 0, 0, 0)
+        cap_col.addWidget(self._side_tab_row)
+        self._side_pages = QStackedWidget(self.cap_sticker_bar)
+        self._side_pages.setStyleSheet("background: transparent;")
+        pages = {}
+        for key in ("sticker", "bareng"):
+            pg = QWidget()
+            pg.setStyleSheet("background: transparent;")
+            pl = QVBoxLayout(pg)
+            pl.setContentsMargins(0, 0, 0, 0)
+            pl.setSpacing(8)
+            self._side_pages.addWidget(pg)
+            pages[key] = (pg, pl)
+        cap_col.addWidget(self._side_pages, 1)
+        self._cap_picker = self._sticker_picker(pages["sticker"][0], pages["sticker"][1], icon=56, btn_w=96,
                                                 btn_h=96, cols=2, scroll=True)
         self._cap_sticker_btns = self._cap_picker["btns"]
-        self.cap_sticker_bar.setVisible(_stickers_on("live"))
+        self._fb_picker = self._sticker_picker(pages["bareng"][0], pages["bareng"][1], icon=62, btn_w=96,
+                                               btn_h=96, cols=2, scroll=True, items=self._fb_items(),
+                                               on_pick=self._pick_costar)
+        self._fb_btns = self._fb_picker["btns"]
+        self._cap_title = cap_title
+        self._sync_side_tabs()
+        self.cap_sticker_bar.setVisible(_side_panel_on())
         self.preview_container = QWidget(screen)
         self.preview_container.setStyleSheet("background: transparent;")
         self.preview_label = QLabel("", self.preview_container)
@@ -5686,7 +5747,7 @@ class MainWindow(QMainWindow):
         avail_bot = bottom_pad + progress_pill_h + progress_pill_gap + thumb_strip_h + 16
         avail_h = sh - avail_top - avail_bot
         avail_w = int(sw * 0.86)
-        if _stickers_on("live"):
+        if _side_panel_on():
             avail_w = min(avail_w, sw - 2 * (204 + 52))    # room for the sticker panel
         fit_h = avail_h
         fit_w = int(round(fit_h * preview_aspect))
@@ -5710,9 +5771,10 @@ class MainWindow(QMainWindow):
             bar_x = pc_x + pc_w + 28
             bar_w = max(104, min(330, sw - bar_x - 20))
             cols = max(1, min(3, (bar_w + 8) // 104))
-            if cols != self._cap_picker["cols"]:
-                self._cap_picker["cols"] = cols
-                self._show_sticker_cat(self._cap_picker, self._cap_picker["cat"])
+            for pk in (self._cap_picker, getattr(self, "_fb_picker", None)):
+                if pk and cols != pk["cols"]:
+                    pk["cols"] = cols
+                    self._show_sticker_cat(pk, pk["cat"])
             bar_w = cols * 104 - 8 + 4
             bar_h = max(200, min(sh - 120, pc_h + 40))
             bar.setGeometry(bar_x, max(90, pc_y + (pc_h - bar_h) // 2), bar_w, bar_h)
@@ -5871,6 +5933,7 @@ class MainWindow(QMainWindow):
                 mesh_faces = None                            # points were for the bigger frame
             found = stickers.faces_from_mesh(mesh_faces) if mesh_faces is not None else None
             frame = self._stk_tracker.draw(frame, sid, found)   # what the guest sees, not saved
+        frame = self._live_costar(frame, is_cropped)
         fx_dt = time.perf_counter() - fx_t0
         if fx_dt > 0.002:
             # Effects time per frame (smoothed). Over ~45 ms the live view would
@@ -6073,7 +6136,7 @@ class MainWindow(QMainWindow):
     def _fp_thumb(self, shot_key, frame, w, h):
         flt = getattr(self, "current_filter", "none")
         adj = (getattr(self, "_adjust", None) or {}).get(shot_key)
-        key = (shot_key, flt, w, h, adj, self._sticker_of(frame),
+        key = (shot_key, flt, w, h, adj, self._sticker_of(frame), self._costar_of(frame),
                bool(getattr(self, "beauty_on", False)))
         frame = self._with_sticker(frame)
         pix = self._fp_thumb_cache.get(key)
@@ -6463,6 +6526,8 @@ class MainWindow(QMainWindow):
         self.beauty_on = _beauty_on()    # admin setting only
         self._stk_cache = {}
         self._shot_sticker = {}          # id(photo) -> (photo, sticker id it was taken with)
+        self._shot_costar = {}           # id(photo) -> (photo, (set, pose index, hole aspect))
+        self.costar_id = ""              # foto bareng set of this session ("" = none)
         self.decos = []                  # stickers added on the frame screen
         self._deco_sel = -1
         self._bty_cache = {}
@@ -6819,6 +6884,12 @@ class MainWindow(QMainWindow):
         # The face sticker shown while this photo was taken stays with it.
         sid = getattr(self, "sticker_id", "") if _stickers_on() else ""
         self.__dict__.setdefault("_shot_sticker", {})[id(frame)] = (frame, sid)
+        cid = getattr(self, "costar_id", "") if _fb_on() else ""
+        if cid:
+            pose_idx = (self.current_step - 1) % max(1, self.shots_per_session)
+            aspect = (self.pose_aspects[pose_idx] if _full_frame() and pose_idx < len(self.pose_aspects)
+                      else None)
+            self.__dict__.setdefault("_shot_costar", {})[id(frame)] = (frame, (cid, self.current_step - 1, aspect))
         self.is_reviewing = True
         self._show_review_pixmap()
         if self._remote:
@@ -7880,19 +7951,20 @@ class MainWindow(QMainWindow):
         stored photo stays untouched. Cached per photo."""
         sid = self._sticker_of(frame) if (with_stickers and _stickers_on()) else ""
         retouch = _beauty_level() if (getattr(self, "beauty_on", False) and _beauty_on()) else 0.0
-        if (not sid and retouch <= 0) or frame is None:
+        costar = self._costar_of(frame) if frame is not None else None
+        if (not sid and retouch <= 0 and not costar) or frame is None:
             return frame
         base = self._retouched(frame, retouch)
-        if not sid:
+        if not sid and not costar:
             return base
         cache = self.__dict__.setdefault("_stk_cache", {})
-        key = (id(frame), sid, retouch)
+        key = (id(frame), sid, retouch, costar)
         hit = cache.get(key)
         if hit is None or hit[0] is not frame:
             if len(cache) >= 24:
                 cache.pop(next(iter(cache)))
             fcache = self.__dict__.setdefault("_face_cache", {})
-            fhit = fcache.get(id(frame))
+            fhit = fcache.get(id(frame)) if sid else (base, [])
             if fhit is None or fhit[0] is not base:
                 try:
                     fhit = (base, stickers.find_faces(base))   # once per photo, not per sticker
@@ -7900,7 +7972,10 @@ class MainWindow(QMainWindow):
                     LOG.warning(f"[STICKER] face detection failed: {e}")
                     fhit = (base, [])
                 fcache[id(frame)] = fhit
-            hit = (frame, stickers.draw(base, sid, fhit[1]))
+            img = stickers.draw(base, sid, fhit[1]) if sid else base
+            if costar:
+                img = fotobareng.apply(img, *costar)     # co-star on top of everything
+            hit = (frame, img)
             cache[key] = hit
         return hit[1]
 
@@ -7927,7 +8002,7 @@ class MainWindow(QMainWindow):
         out = []
         items = self._face_sticker_items() if items is None else items
         rows = ([("", none_label, None)] if none_label else []) + [
-            (it["id"], it["label"], it["file"]) for it in items]
+            (it["id"], it["label"], it.get("pixmap") or it["file"]) for it in items]
         for sid, label, file in rows:
             b = QToolButton(parent)
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon if label else Qt.ToolButtonIconOnly)
@@ -7938,7 +8013,7 @@ class MainWindow(QMainWindow):
             b.setText(label)
             b.setFixedSize(icon + 30, icon + 40)
             if file:
-                pm = QPixmap(stickers.file_path(file))
+                pm = file if isinstance(file, QPixmap) else QPixmap(stickers.file_path(file))
                 if not pm.isNull():
                     b.setIcon(QIcon(pm.scaled(icon, icon, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
                     b.setIconSize(QSize(icon, icon))
@@ -8037,6 +8112,59 @@ class MainWindow(QMainWindow):
         if area is not None:
             area.verticalScrollBar().setValue(0)
 
+    # ---- Foto bareng ---------------------------------------------------------
+    @staticmethod
+    def _fb_items():
+        out = []
+        for st in fotobareng.sets():
+            pm = None
+            th = fotobareng.thumbnail(st["id"])
+            if th is not None and th.size:
+                rgba = cv2.cvtColor(th, cv2.COLOR_BGRA2RGBA)
+                pm = QPixmap.fromImage(QImage(rgba.data, rgba.shape[1], rgba.shape[0],
+                                              rgba.strides[0], QImage.Format_RGBA8888).copy())
+            out.append({"id": st["id"], "label": st["label"][:10], "file": None, "pixmap": pm,
+                        "category": "Foto Bareng"})
+        return out
+
+    def _show_side_tab(self, key):
+        if key == "bareng" and not _fb_on():
+            key = "sticker"
+        if key == "sticker" and not _stickers_on("live") and _fb_on():
+            key = "bareng"
+        self._side_tab = key
+        self._side_pages.setCurrentIndex(0 if key == "sticker" else 1)
+        for k, t in self._side_tabs.items():
+            t.setChecked(k == key)
+
+    def _sync_side_tabs(self):
+        both = _stickers_on("live") and _fb_on()
+        self._side_tab_row.setVisible(both)
+        self._cap_title.setVisible(not both)
+        self._cap_title.setText("FOTO BARENG" if (_fb_on() and not _stickers_on("live")) else "STICKER")
+        self._show_side_tab(getattr(self, "_side_tab", "sticker"))
+
+    def _pick_costar(self, cid):
+        self.costar_id = cid
+        LOG.info(f"[FOTOBARENG] {cid or 'none'}")
+        for c_id, b in getattr(self, "_fb_btns", []):
+            b.setChecked(c_id == cid)
+
+    def _costar_of(self, frame):
+        """(set, pose index, hole aspect) the photo was taken with, or None."""
+        hit = (getattr(self, "_shot_costar", None) or {}).get(id(frame))
+        return hit[1] if hit is not None and hit[0] is frame else None
+
+    def _live_costar(self, frame, is_cropped):
+        cid = getattr(self, "costar_id", "") if _fb_on() else ""
+        if not cid:
+            return frame
+        pose_idx = (self.current_step - 1) % max(1, self.shots_per_session)
+        aspect = None
+        if _full_frame() and not is_cropped and pose_idx < len(self.pose_aspects):
+            aspect = self.pose_aspects[pose_idx]
+        return fotobareng.apply(frame, cid, self.current_step - 1, aspect)
+
     def _pick_sticker(self, sid):
         self.sticker_id = sid
         LOG.info(f"[STICKER] {sid or 'none'}")
@@ -8052,7 +8180,11 @@ class MainWindow(QMainWindow):
                 b.setChecked(s_id == sid)
         bar = getattr(self, "cap_sticker_bar", None)
         if bar is not None:
-            bar.setVisible(_stickers_on("live"))
+            bar.setVisible(_side_panel_on())
+            self._sync_side_tabs()
+        cid = getattr(self, "costar_id", "")
+        for c_id, b in getattr(self, "_fb_btns", []):
+            b.setChecked(c_id == cid)
         box = getattr(self, "fp_sticker_box", None)
         if box is not None:
             box.setVisible(_stickers_on())
@@ -8232,6 +8364,7 @@ class MainWindow(QMainWindow):
         self._pending_filter = getattr(self, "current_filter", "none")
         self._pending_sticker = getattr(self, "sticker_id", "") if _stickers_on() else ""
         self._pending_shot_stickers = [self._sticker_of(f) for f in self._pending_all_shots]
+        self._pending_shot_costars = [self._costar_of(f) for f in self._pending_all_shots]
         self._pending_beauty = bool(getattr(self, "beauty_on", False)) and _beauty_on()
         self._pending_indiv_fx = self.chk_indiv_fx.isChecked()
         coupon = getattr(self, "_coupon", None)
@@ -8403,6 +8536,7 @@ class MainWindow(QMainWindow):
         styled = bool(getattr(self, "_pending_indiv_fx", icfg.get("apply_filter", True)))
         flt = getattr(self, "_pending_filter", "none") if styled else "none"
         shot_stickers = list(getattr(self, "_pending_shot_stickers", []) or [])
+        shot_costars = list(getattr(self, "_pending_shot_costars", []) or [])
         if not (styled and _sticker_soft_file()):
             shot_stickers = []
         retouch = _beauty_level() if getattr(self, "_pending_beauty", False) else 0.0
@@ -8417,6 +8551,8 @@ class MainWindow(QMainWindow):
                         img = beauty.beautify(frame, retouch) if retouch > 0 else frame
                         sticker = shot_stickers[i] if i < len(shot_stickers) else ""
                         img = stickers.draw(img, sticker) if sticker else img
+                        costar = shot_costars[i] if i < len(shot_costars) else None
+                        img = fotobareng.apply(img, *costar) if costar else img
                         img = apply_filter(img, flt)
                         name = f"foto_{i + 1:02d}"
                         if i in picked:

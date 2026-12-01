@@ -105,13 +105,14 @@ xcopy /E /I /Y frames dist\NeoPhoto\frames
 xcopy /E /I /Y models dist\NeoPhoto\models
 xcopy /E /I /Y fonts dist\NeoPhoto\fonts
 xcopy /E /I /Y stickers dist\NeoPhoto\stickers
+xcopy /E /I /Y foto_bareng dist\NeoPhoto\foto_bareng
 copy /Y CyStat64.dll dist\NeoPhoto\
 copy /Y config.json dist\NeoPhoto\
 ```
 
 (Without `--onefile` the exe is already in `dist\NeoPhoto\`; skip the first two lines.)
 
-`stickers\` and `models\` are also built into the exe (`--add-data`) as a fallback: face stickers
+`stickers\`, `foto_bareng\` and `models\` are also built into the exe (`--add-data`) as a fallback: face stickers
 and face detection work even if those folders are missing on the booth PC. A `stickers\` folder
 next to the exe wins over the built-in set, so new stickers can be added without rebuilding.
 
@@ -129,6 +130,7 @@ Copy these too **if you have them**:
 | `thank_you.png` / `thank_you.txt` | Uploaded into each guest's folder | Optional |
 | `fonts\` | Fredoka (titles) + Nunito (text) `.ttf` | Yes (without it the app falls back to Segoe UI) |
 | `stickers\` | Face stickers (PNG + `stickers.json`, see `stickers\README.md`) | Optional: the exe has the built-in set; needed for your own stickers |
+| `foto_bareng\` | Foto bareng sets: one folder per set, PNG per pose (see `foto_bareng\README.md`) | Optional: the exe has "Geng Kucing"; needed for your own sets |
 | `backgrounds\` | Pictures for the per-step backgrounds (Settings > Tampilan) | Only if you use picture backgrounds |
 | `session_stats.json` | Session counter | Only if you want to keep the old count |
 
@@ -147,6 +149,7 @@ NeoPhoto\
 ├─ models\
 ├─ fonts\
 ├─ stickers\            (optional: your own stickers)
+├─ foto_bareng\         (optional: your own foto bareng sets)
 ├─ backgrounds\         (optional: background pictures)
 ├─ captures\             (auto)
 └─ logs\                 (auto)
@@ -175,6 +178,7 @@ Run `dist\NeoPhoto\NeoPhoto.exe`, then open the newest `logs\photobooth_YYYYMMDD
 | Canon | `[CAMERA] source=canon`, `[CANON] session opened`, `[CANON] live view -> PC` |
 | Fonts | `[FONT] ui='Nunito' display='Fredoka'` |
 | Stickers | `[STICKER] reading ...\stickers\stickers.json`, then `[STICKER] 8 sticker(s): pita, kucing, ...` |
+| Foto bareng | `[FOTOBARENG] ...\foto_bareng: 1 set(s) geng_kucing` |
 | Beauty | `[BEAUTY] ready: mediapipe ..., FaceLandmarker ...face_landmarker.task`. `MediaPipe not available` = mediapipe missing from the build venv: install it there and rebuild. `model not found` = `models\face_landmarker.task` missing. |
 | HTTPS | `[TLS] using the Windows certificate store (truststore)` |
 | Website DB | `[DB] uploaded session ...` |
