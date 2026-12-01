@@ -2515,6 +2515,7 @@ class GDriveUploader:
         self._service            = None
         self._error              = None
         self.interactive         = interactive
+        self.last_error          = None
 
     def _ensure_service(self):
         if self._service is not None or self._error is not None:
@@ -2644,30 +2645,48 @@ class GDriveUploader:
             LOG.error(f"[GDRIVE] upload failed for {local_path}: {e}")
             return None
 
+    @staticmethod
+    def _net_error(e):
+        """True for errors worth trying again: no connection / DNS, timeouts,
+        Google busy (429, 5xx)."""
+        if isinstance(e, OSError) or type(e).__name__ in (
+                "ServerNotFoundError", "RemoteDisconnected", "TransportError", "SSLError"):
+            return True
+        status = getattr(getattr(e, "resp", None), "status", None)
+        return str(status) in ("429", "500", "502", "503", "504")
+
     def create_folder(self, name, parent_id=None, make_public=True):
         self._ensure_service()
         if self._service is None:
             return None
-        try:
-            metadata = {
-                "name":     name,
-                "mimeType": "application/vnd.google-apps.folder",
-                "parents":  [parent_id or self._parent()],
-            }
-            f = self._service.files().create(
-                body=metadata, fields="id, webViewLink",
-                supportsAllDrives=True,
-            ).execute()
-            fid = f.get("id")
-            if not fid:
+        for attempt in range(3):                       # short internet hiccups: try again
+            try:
+                metadata = {
+                    "name":     name,
+                    "mimeType": "application/vnd.google-apps.folder",
+                    "parents":  [parent_id or self._parent()],
+                }
+                f = self._service.files().create(
+                    body=metadata, fields="id, webViewLink",
+                    supportsAllDrives=True,
+                ).execute()
+                fid = f.get("id")
+                if not fid:
+                    return None
+                if make_public:
+                    self._make_public(fid)
+                url = f.get("webViewLink") or f"https://drive.google.com/drive/folders/{fid}"
+                return {"id": fid, "url": url}
+            except Exception as e:
+                net = self._net_error(e)
+                if net and attempt < 2:
+                    LOG.warning(f"[GDRIVE] create_folder: {e}; trying again")
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                LOG.error(f"[GDRIVE] create_folder failed: {e}")
+                self.last_error = ("internet / Google Drive tidak terjangkau" if net
+                                   else f"gagal membuat folder Drive: {e}")
                 return None
-            if make_public:
-                self._make_public(fid)
-            url = f.get("webViewLink") or f"https://drive.google.com/drive/folders/{fid}"
-            return {"id": fid, "url": url}
-        except Exception as e:
-            LOG.error(f"[GDRIVE] create_folder failed: {e}")
-            return None
 
     def delete_old_session_folders(self, older_than_days, permanent=True):
         """Remove session folders this app created in the event folder that are
@@ -8494,6 +8513,7 @@ class MainWindow(QMainWindow):
                             LOG.info("[GDRIVE] no thank_you.png / thank_you.txt found")
                     else:
                         reason = (getattr(uploader, "_error", None)
+                                  or getattr(uploader, "last_error", None)
                                   or "gagal membuat folder Drive")
                         LOG.warning(f"[GDRIVE] subfolder creation returned None: {reason}")
                 except Exception as e:
