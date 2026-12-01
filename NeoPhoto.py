@@ -2498,6 +2498,10 @@ class GDriveUploader:
     Drive), never in the middle of a session: without a working login an upload
     just fails (the photos are still printed and saved)."""
     SCOPES = ["https://www.googleapis.com/auth/drive.file"]
+    APP_FOLDER = "NEO PHOTO Booth"
+    _parents = {}                       # configured folder id -> folder actually used
+    _parents_lock = threading.Lock()
+
     def __init__(self, client_secrets_path, folder_id, token_path="oauth_token.json", interactive=False):
         cs = Path(client_secrets_path)
         if not cs.is_absolute():
@@ -2554,6 +2558,54 @@ class GDriveUploader:
             self._error = f"GDrive OAuth failed: {e}"
             LOG.error(f"[GDRIVE] {self._error}")
 
+    def _parent(self):
+        """The folder sessions go into. The drive.file scope only lets the app
+        write into folders it created itself: a folder made by hand in Drive (or
+        by another OAuth client) is refused with insufficientParentPermissions.
+        So the configured folder_id is checked once per run; when it is empty or
+        not usable, the app uses its own folder APP_FOLDER in My Drive (found by
+        name, created the first time). Raises when Drive can't be reached."""
+        want = (self.folder_id or "").strip()
+        if want == "PASTE_YOUR_FOLDER_ID_HERE":
+            want = ""
+        with self._parents_lock:
+            if want in self._parents:
+                return self._parents[want]
+            got = None
+            if want:
+                try:
+                    f = self._service.files().get(
+                        fileId=want, fields="id, trashed, capabilities(canAddChildren)",
+                        supportsAllDrives=True).execute()
+                    if not f.get("trashed") and (f.get("capabilities") or {}).get("canAddChildren"):
+                        got = want
+                except Exception as e:
+                    LOG.info(f"[GDRIVE] folder_id {want}: {e}")
+                if not got:
+                    LOG.warning(f"[GDRIVE] folder_id {want} can't be used by this app (a folder made "
+                                f"by hand in Drive is off limits to the drive.file scope); "
+                                f"using the app's own folder instead")
+            if not got:
+                name = self.APP_FOLDER.replace("'", "\\'")
+                res = self._service.files().list(
+                    q=(f"name = '{name}' and mimeType = 'application/vnd.google-apps.folder' "
+                       f"and trashed = false"),
+                    orderBy="createdTime", pageSize=10, fields="files(id)").execute()
+                found = res.get("files") or []
+                if found:
+                    got = found[0]["id"]
+                else:
+                    got = self._service.files().create(
+                        body={"name": self.APP_FOLDER,
+                              "mimeType": "application/vnd.google-apps.folder"},
+                        fields="id").execute()["id"]
+                    LOG.info(f"[GDRIVE] created folder '{self.APP_FOLDER}' in My Drive")
+                LOG.warning(f"[GDRIVE] sessions go to '{self.APP_FOLDER}': "
+                            f"https://drive.google.com/drive/folders/{got} "
+                            f"(config.json gdrive.folder_id = {got} to pin it)")
+            self._parents[want] = got
+            return got
+
     def account(self):
         """Email of the signed-in Google account (or "")."""
         self._ensure_service()
@@ -2573,7 +2625,7 @@ class GDriveUploader:
             from googleapiclient.http import MediaFileUpload
             metadata = {
                 "name":    remote_name or Path(local_path).name,
-                "parents": [parent_id or self.folder_id],
+                "parents": [parent_id or self._parent()],
             }
             media = MediaFileUpload(str(local_path), resumable=False)
             f = self._service.files().create(
@@ -2600,7 +2652,7 @@ class GDriveUploader:
             metadata = {
                 "name":     name,
                 "mimeType": "application/vnd.google-apps.folder",
-                "parents":  [parent_id or self.folder_id],
+                "parents":  [parent_id or self._parent()],
             }
             f = self._service.files().create(
                 body=metadata, fields="id, webViewLink",
@@ -2624,11 +2676,16 @@ class GDriveUploader:
         limits the app to files it created itself. Returns (removed, failed)."""
         import re as _re
         self._ensure_service()
-        if self._service is None or not self.folder_id:
+        if self._service is None:
+            return 0, 0
+        try:
+            parent = self._parent()
+        except Exception as e:
+            LOG.error(f"[CLEANUP] Drive folder unavailable: {e}")
             return 0, 0
         cutoff = (datetime.datetime.utcnow()
                   - datetime.timedelta(days=older_than_days)).strftime("%Y-%m-%dT%H:%M:%S")
-        q = (f"'{self.folder_id}' in parents and trashed = false and "
+        q = (f"'{parent}' in parents and trashed = false and "
              f"mimeType = 'application/vnd.google-apps.folder' and createdTime < '{cutoff}'")
         pat = _re.compile(r"^.+-\d{8}_\d{6}-[0-9a-f]{4}$")
         removed = failed = 0
@@ -3296,12 +3353,10 @@ class MainWindow(QMainWindow):
                 LOG.info(f"[CLEANUP] local: removed {n} old item(s)")
                 days = int(cfg.get("drive_days", 0) or 0)
                 gd = _load_gdrive_config()
-                fid = (gd.get("folder_id") or "").strip()
                 tok = Path(gd.get("token_path", "oauth_token.json"))
                 tok = tok if tok.is_absolute() else BASE_DIR / tok
                 # Only with a saved login: never pop a browser sign-in from here.
-                if (days > 0 and gd.get("enabled", False) and fid
-                        and fid != "PASTE_YOUR_FOLDER_ID_HERE" and tok.exists()):
+                if days > 0 and gd.get("enabled", False) and tok.exists():
                     up = GDriveUploader(gd.get("client_secrets_path", "client_secret.json"),
                                         gd.get("folder_id"), gd.get("token_path", "oauth_token.json"))
                     ok, bad = up.delete_old_session_folders(
@@ -8413,8 +8468,8 @@ class MainWindow(QMainWindow):
         reason     = None
 
         if cfg.get("enabled"):
-            folder_cfg_id = cfg.get("folder_id", "").strip()
-            if folder_cfg_id and folder_cfg_id != "PASTE_YOUR_FOLDER_ID_HERE":
+            folder_cfg_id = (cfg.get("folder_id") or "").strip()     # empty: the app's own folder
+            if True:
                 try:
                     uploader = GDriveUploader(
                         cfg["client_secrets_path"], folder_cfg_id,
@@ -8444,9 +8499,6 @@ class MainWindow(QMainWindow):
                 except Exception as e:
                     reason = f"Drive error: {e}"
                     LOG.error(f"[GDRIVE] folder prep failed: {e}")
-            else:
-                reason = "Drive belum diatur (isi gdrive.folder_id di config.json)"
-                LOG.warning("[GDRIVE] folder_id not configured")
         else:
             reason = "upload Drive dimatikan di config"
             LOG.info("[GDRIVE] disabled in config")
@@ -8699,11 +8751,11 @@ class MainWindow(QMainWindow):
         if uploader is not None and STATS_FILE.exists():
             def _upload_stats():
                 try:
-                    uploader.upload_file(
-                        STATS_FILE,
-                        remote_name="_SESSION_STATS.json",
-                        parent_id=None)  # None = root configured folder
-                    LOG.info("[STATS] uploaded to GDrive root")
+                    if uploader.upload_file(
+                            STATS_FILE,
+                            remote_name="_SESSION_STATS.json",
+                            parent_id=None):  # None = the sessions folder
+                        LOG.info("[STATS] uploaded to GDrive root")
                 except Exception as e:
                     LOG.warning(f"[STATS] upload failed: {e}")
             threading.Thread(target=_upload_stats, daemon=True).start()
