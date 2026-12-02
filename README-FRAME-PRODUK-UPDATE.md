@@ -1,0 +1,90 @@
+# Frame, produk & update aplikasi dari Google Drive
+
+Semua dari **Menu Admin** di mesin (tekan tombol ADMIN, masukkan password):
+
+| Tombol | Fungsi |
+|---|---|
+| **Atur Produk** | Tambah / ubah / sembunyikan paket: nama, jumlah pose, folder frame, potong, harga |
+| **Update Frame & Produk** | Ambil frame baru dari Drive + daftar produk pusat + cek versi aplikasi |
+| **Update Aplikasi** | Download versi baru, mesin tertutup sebentar lalu terbuka lagi |
+
+Mesin juga cek sendiri tiap *N* menit (Setting → "Cek frame, produk & update tiap"), hanya
+saat di halaman awal. Update aplikasi **tidak pernah** dipasang otomatis: tombol "Update
+Aplikasi" jadi berwarna dan menulis "(versi … tersedia)".
+
+## 1. Frame dari folder Drive publik
+
+Satu kali setup:
+
+1. Di Google Drive bikin folder, mis. **NEO PHOTO Frames**. Klik kanan → Bagikan →
+   "Siapa saja yang memiliki link" → **Viewer**.
+2. Di dalamnya, **satu sub-folder = satu folder frame** di mesin. Nama sub-folder = nama
+   folder di `frames\` (mis. `ST8dup`, `a`, `lebaran`). Isi PNG frame seperti biasa.
+3. ID folder = bagian URL setelah `/folders/`.
+4. API key: [console.cloud.google.com](https://console.cloud.google.com) → project yang
+   sama dengan login Drive → **APIs & Services → Library → Google Drive API → Enable**, lalu
+   **Credentials → Create credentials → API key**. Klik key-nya → *API restrictions* →
+   **Restrict key** → centang Google Drive API → Save.
+5. Setting mesin → "Frame, produk & update": isi **ID folder frame** dan **Google API key**.
+
+Setelah itu cukup upload / ganti / hapus PNG di Drive. Mesin:
+- download PNG baru atau yang berubah ke `frames\<nama sub-folder>\`,
+- menghapus PNG yang dulu dia download kalau di Drive sudah dihapus,
+- **tidak menyentuh** PNG yang Anda taruh manual di `frames\`.
+
+Frame bukan rahasia, jadi folder ini boleh publik. Jangan taruh file lain yang rahasia di situ.
+
+## 2. Produk: daftar pusat + ubahan per mesin
+
+**Atur Produk** menampilkan daftar paket. Pilih paket di kiri, ubah di kanan, lalu:
+
+- **Simpan ke semua mesin**: seluruh daftar disimpan ke `products.json` di folder Drive
+  aplikasi (folder sesi, tidak publik). Mesin lain ikut berubah saat cek berikutnya, atau
+  langsung lewat Update Frame & Produk.
+- **Simpan di mesin ini**: hanya yang beda dari daftar pusat disimpan di `config.json` mesin
+  ini (`product_overrides`). Contoh: harga di outlet ini lebih mahal. Daftar pusat tidak berubah.
+
+Catatan:
+- "Tampil di mesin: Tidak" = paket disembunyikan tanpa dihapus.
+- **ID produk** jangan diganti kalau paket sudah pernah dijual (laporan & kupon memakai ID).
+- Folder frame yang bisa dipilih = sub-folder `frames\` yang berisi PNG. Frame baru dari Drive
+  langsung muncul di pilihan.
+- Kalau belum pernah "Simpan ke semua mesin", mesin tetap memakai daftar lama (`config.json`
+  atau `products.php`).
+
+Butuh login Google Drive (token yang sama di semua mesin, lihat README Drive).
+
+## 3. Update aplikasi
+
+Di PC Anda (bukan di mesin outlet):
+
+1. Naikkan `APP_VERSION` di `NeoPhoto.py`, mis. `"2026.12.2"` → `"2026.12.3"`.
+2. Jalankan `build.bat`.
+3. Pastikan `oauth_token.json` dan `client_secret.json` (yang sama dengan mesin) ada di folder
+   project.
+4. `py tools\publish_update.py --notes "Frame lebaran, perbaikan QRIS"`
+
+Tool meng-zip `dist\NeoPhoto\NeoPhoto.exe`, upload ke folder Drive aplikasi (tidak publik) dan
+menulis `update.json`. Zip lama dihapus otomatis (2 terakhir disimpan).
+
+Di mesin: Menu Admin → **Update Aplikasi** → **Update sekarang**. Mesin download, cek checksum,
+menutup aplikasi, mengganti `NeoPhoto.exe`, lalu membuka lagi. Exe lama disimpan di
+`_update\NeoPhoto.prev.exe`; untuk kembali ke versi lama, tutup aplikasi lalu copy file itu
+menjadi `NeoPhoto.exe`.
+
+Yang ikut diganti hanya `NeoPhoto.exe`. `config.json`, token, frame, foto, dan log tidak
+disentuh. File lain (model, sticker, foto bareng) tetap dikirim manual kalau berubah.
+
+Exe berisi kunci pembayaran, jadi **jangan** taruh zip update di folder publik, GitHub, atau
+grup chat. Tool ini selalu upload ke folder Drive aplikasi yang privat.
+
+## Log
+
+| Log | Arti |
+|---|---|
+| `[FRAMES] added lebaran/1.png` | frame baru dari Drive |
+| `[REMOTE] Frame: … \| Produk: … \| …` | ringkasan tiap cek |
+| `[PRODUCTS] shared list saved (N product(s))` | "Simpan ke semua mesin" berhasil |
+| `[UPDATE] 2026.12.2 -> 2026.12.3: restarting` | update dipasang |
+| `Frame: ID folder / API key belum diisi` | isi di Setting |
+| `Produk & update: Google Drive belum login` | Menu Admin → Login Google Drive |

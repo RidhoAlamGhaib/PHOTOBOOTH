@@ -34,6 +34,7 @@ import dnp_status
 import stickers
 import beauty
 import fotobareng
+import remote_sync
 from looks import LOOK_IDS, LOOK_LABELS, apply_look
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton,
@@ -50,6 +51,9 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QPainter, QColor,
                          QLinearGradient, QRadialGradient, QBrush, QFontDatabase,
                          QRegExpValidator, QPen)
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
+
+# Version of this build. Raise it before building an update (tools/publish_update.py reads it).
+APP_VERSION = "2026.12.2"
 
 # --- CONFIG ---
 def _resolve_base_dir():
@@ -280,6 +284,15 @@ _FALLBACK_DEFAULTS = {
         "client_secrets_path":  "client_secret.json",
         "token_path":           "oauth_token.json",
     },
+    # Frames from a public Drive folder (sub-folder = frames/<name>), read with a
+    # Google API key; products and app updates come from the app's own Drive folder.
+    "remote": {
+        "frames_folder_id":     "",
+        "drive_api_key":        "",
+        "sync_minutes":         30,
+    },
+    # Per-booth changes on top of the shared product list: {product id: {field: value}}.
+    "product_overrides":       {},
     "stamp": {
         "qr_size_pct":          0.06,
         "qr_position":          "bottom-left",
@@ -556,6 +569,11 @@ SETTINGS_SPEC = [
         ("printing.max_extra_prints", "Maks. cetak tambahan", "int", None),
         ("gdrive.enabled", "Upload ke Google Drive", "choice", _YES_NO),
         ("gdrive.event_name", "Nama event (folder Drive)", "text", None),
+    ]),
+    ("Frame, produk & update", [
+        ("remote.frames_folder_id", "ID folder frame di Google Drive (folder publik)", "text", None),
+        ("remote.drive_api_key", "Google API key (untuk baca folder frame)", "text", None),
+        ("remote.sync_minutes", "Cek frame, produk & update tiap (menit, 0 = manual)", "int", None),
     ]),
     ("Tampilan", [
         ("ui.studio_name", "Nama studio", "text", None),
@@ -1040,7 +1058,69 @@ def fetch_products(timeout=5):
         return None
 
 
+# Shared product list: products.json in the app's own Drive folder, written from
+# Menu Admin > Atur Produk on any booth; kept here for offline use.
+PRODUCTS_CENTRAL = BASE_DIR / "products_central.json"
+PRODUCTS_CENTRAL_NAME = "products.json"
+UPDATE_INFO_NAME = "update.json"      # written by tools/publish_update.py
+PRODUCT_FIELDS = ("name", "poses", "frame_dir", "cut", "paper_name", "price", "free_photos",
+                  "bonus_price", "extra_print_price", "active")
+
+
+def _central_products():
+    try:
+        data = json.loads(PRODUCTS_CENTRAL.read_text(encoding="utf-8"))
+        rows = data.get("products") if isinstance(data, dict) else data
+        return [dict(p) for p in rows if isinstance(p, dict) and str(p.get("id", "")).strip()] or None
+    except FileNotFoundError:
+        return None
+    except Exception as e:
+        LOG.warning(f"[PRODUCTS] {PRODUCTS_CENTRAL.name} unreadable: {e}")
+        return None
+
+
+def base_products():
+    """The shared list before this booth's own changes (inactive ones included)."""
+    central = _central_products()
+    if central:
+        return central
+    return _legacy_products()
+
+
+def apply_product_overrides(base):
+    """base + config "product_overrides" (changed fields, booth-only products)."""
+    over = CONFIG.get("product_overrides") or {}
+    out, seen = [], set()
+    for p in base:
+        pid = str(p.get("id"))
+        q = dict(p)
+        q.update(over.get(pid) or {})
+        out.append(q)
+        seen.add(pid)
+    for pid, extra in over.items():
+        if pid not in seen and isinstance(extra, dict) and extra.get("name"):
+            out.append(dict(extra, id=pid))
+    return out
+
+
+def _is_active(p):
+    return str(p.get("active", True)) not in ("0", "false", "False", "")
+
+
+def store_central_products(products):
+    """Save a shared list fetched from (or sent to) Drive as the local copy."""
+    tmp = PRODUCTS_CENTRAL.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"products": products}, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(PRODUCTS_CENTRAL)
+
+
 def load_products():
+    """Shared list (Drive copy, else products.php / config.json) + this booth's changes,
+    active products only."""
+    return [p for p in apply_product_overrides(base_products()) if _is_active(p)]
+
+
+def _legacy_products():
     """Online list -> last cached list -> config.json layouts."""
     live = fetch_products()
     if live:
@@ -2756,6 +2836,62 @@ class GDriveUploader:
                 break
         return removed, failed
 
+    def _find(self, name):
+        """The newest file with this name in the sessions folder, or None."""
+        parent = self._parent()
+        safe = name.replace("'", "\\'")
+        res = self._service.files().list(
+            q=f"name = '{safe}' and '{parent}' in parents and trashed = false",
+            orderBy="modifiedTime desc", pageSize=5,
+            fields="files(id, name, size, modifiedTime)").execute()
+        files = res.get("files") or []
+        return files[0] if files else None
+
+    def read_json(self, name):
+        """A JSON file the app saved in its Drive folder, or None (raises on Drive errors)."""
+        self._ensure_service()
+        if self._service is None:
+            raise RuntimeError(self._error or "Google Drive belum login")
+        f = self._find(name)
+        if not f:
+            return None
+        data = self._service.files().get_media(fileId=f["id"]).execute()
+        return json.loads(data.decode("utf-8-sig"))
+
+    def write_json(self, name, obj):
+        """Create or replace a JSON file in the app's Drive folder (not public)."""
+        self._ensure_service()
+        if self._service is None:
+            raise RuntimeError(self._error or "Google Drive belum login")
+        from googleapiclient.http import MediaInMemoryUpload
+        media = MediaInMemoryUpload(json.dumps(obj, indent=1, ensure_ascii=False).encode("utf-8"),
+                                    mimetype="application/json", resumable=False)
+        f = self._find(name)
+        if f:
+            self._service.files().update(fileId=f["id"], media_body=media).execute()
+        else:
+            self._service.files().create(body={"name": name, "parents": [self._parent()]},
+                                         media_body=media, fields="id").execute()
+
+    def download(self, file_id, dest, progress=None):
+        """Download a file of the app's Drive folder to dest; progress(fraction)."""
+        self._ensure_service()
+        if self._service is None:
+            raise RuntimeError(self._error or "Google Drive belum login")
+        from googleapiclient.http import MediaIoBaseDownload
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + ".part")
+        with open(part, "wb") as fh:
+            dl = MediaIoBaseDownload(fh, self._service.files().get_media(fileId=file_id),
+                                     chunksize=8 * 1024 * 1024)
+            done = False
+            while not done:
+                status, done = dl.next_chunk(num_retries=3)
+                if progress and status:
+                    progress(status.progress())
+        part.replace(dest)
+
     def _make_public(self, file_id):
         try:
             self._service.permissions().create(
@@ -3272,12 +3408,13 @@ class MainWindow(QMainWindow):
             self._products_timer.setInterval(max(1, int(PRODUCTS_REFRESH_MIN)) * 60 * 1000)
             self._products_timer.timeout.connect(self._refresh_products)
             self._products_timer.start()
+        self._start_remote_sync()
 
     def _refresh_products(self):
         def _work():
             live = fetch_products()
             if live:
-                self._ui(lambda: self._apply_products(live))
+                self._ui(lambda: self._apply_products(load_products()))
         threading.Thread(target=_work, daemon=True).start()
 
     def _apply_products(self, layouts):
@@ -5264,6 +5401,9 @@ class MainWindow(QMainWindow):
         if (event.type() == QEvent.FocusIn and isinstance(obj, QLineEdit)
                 and obj in getattr(self, "_st_line_edits", ())):
             self.st_keyboard.target = obj
+        if (event.type() == QEvent.FocusIn and isinstance(obj, QLineEdit)
+                and obj in getattr(self, "_pe_line_edits", ())):
+            self.pe_keyboard.target = obj
         if (event.type() == QEvent.FocusIn and isinstance(obj, QLineEdit)
                 and obj in getattr(self, "cf_fields", {}).values()):
             self.cf_keyboard.target = obj
@@ -9353,13 +9493,30 @@ class MainWindow(QMainWindow):
             close_overlay()
             self._gdrive_login()
 
+        def sync_now():
+            close_overlay()
+            self._remote_sync(manual=True)
+
+        def products():
+            close_overlay()
+            self._open_products()
+
+        def app_update():
+            close_overlay()
+            self._app_update()
+
+        info = getattr(self, "_update_info", None)
+        upd_text = (f"Update Aplikasi ({info.get('version')} tersedia)" if info else "Update Aplikasi")
         for text, fn, primary, enabled in (
                 ("\u2699  Buka Setting", open_settings, True, at_home),
+                ("Atur Produk", products, False, at_home),
+                ("Update Frame && Produk", sync_now, False, at_home),
+                (upd_text, app_update, bool(info), at_home),
                 ("Login Google Drive", gdrive_login, False, at_home),
                 ("Keluar Aplikasi", quit_app, False, True),
                 ("Batal", close_overlay, False, True)):
             b = QPushButton(text)
-            b.setFixedSize(420, 72)
+            b.setFixedSize(480, 64)
             b.setCursor(Qt.PointingHandCursor)
             b.setFocusPolicy(Qt.NoFocus)
             b.setEnabled(enabled)
@@ -9386,6 +9543,600 @@ class MainWindow(QMainWindow):
         dim.show()
         dim.raise_()
         QTimer.singleShot(30000, lambda: self._exit_overlay is dim and close_overlay())
+
+    # ================= REMOTE: FRAMES, PRODUCTS, APP UPDATES =================
+    def _start_remote_sync(self):
+        """Check frames / products / updates now and then, only while the home screen is idle."""
+        self._update_info = None
+        self._remote_busy = False
+        self._remote_timer = QTimer(self)
+        self._remote_timer.timeout.connect(lambda: self._remote_sync(manual=False))
+        try:
+            mins = int(cfg_get("remote.sync_minutes", 30) or 0)
+        except (TypeError, ValueError):
+            mins = 30
+        if mins > 0:
+            self._remote_timer.start(mins * 60 * 1000)
+            QTimer.singleShot(20000, lambda: self._remote_sync(manual=False))
+
+    def _drive_uploader(self):
+        """Drive access with the saved login, or None (never opens a sign-in)."""
+        cfg = _load_gdrive_config()
+        tok = Path(cfg.get("token_path", "oauth_token.json"))
+        tok = tok if tok.is_absolute() else BASE_DIR / tok
+        if not tok.exists():
+            return None
+        return GDriveUploader(cfg.get("client_secrets_path", "client_secret.json"),
+                              cfg.get("folder_id", ""), cfg.get("token_path", "oauth_token.json"))
+
+    def _remote_sync(self, manual=False):
+        home = self.stack.widget(self.SCREEN_HOME)
+        if self._remote_busy:
+            if manual:
+                self._show_popup(home, "Update frame & produk", "Masih berjalan, tunggu sebentar.")
+            return
+        if not manual and self.stack.currentIndex() != self.SCREEN_HOME:
+            return
+        self._remote_busy = True
+        if manual:
+            self._show_popup(home, "Update frame & produk", "Mengecek Google Drive…")
+
+        def work():
+            lines = []
+            fid = str(cfg_get("remote.frames_folder_id", "") or "").strip()
+            key = str(cfg_get("remote.drive_api_key", "") or "").strip()
+            if fid and key:
+                try:
+                    r = remote_sync.sync_frames(fid, key, BASE_DIR / "frames")
+                    line = (f"Frame: {r['added']} baru, {r['updated']} diperbarui, {r['removed']} dihapus "
+                            f"({len(r['folders'])} folder)")
+                    if r["errors"]:
+                        line += f", {len(r['errors'])} gagal"
+                    lines.append(line)
+                except Exception as e:
+                    lines.append(f"Frame gagal: {e}")
+            else:
+                lines.append("Frame: ID folder / API key belum diisi (Setting)")
+            up = self._drive_uploader()
+            if up is None:
+                lines.append("Produk & update: Google Drive belum login")
+            else:
+                try:
+                    data = up.read_json(PRODUCTS_CENTRAL_NAME)
+                    rows = (data or {}).get("products") if isinstance(data, dict) else data
+                    if rows:
+                        store_central_products(rows)
+                        lines.append(f"Produk: {len(rows)} dari daftar pusat")
+                    else:
+                        lines.append("Produk: belum ada daftar pusat, pakai daftar mesin ini")
+                except Exception as e:
+                    lines.append(f"Produk gagal: {e}")
+                try:
+                    info = up.read_json(UPDATE_INFO_NAME)
+                    if info and remote_sync.is_newer(info.get("version"), APP_VERSION):
+                        self._update_info = info
+                        lines.append(f"Update: versi {info.get('version')} tersedia "
+                                     f"(Menu Admin > Update Aplikasi)")
+                    else:
+                        lines.append(f"Aplikasi: sudah versi terbaru ({APP_VERSION})")
+                except Exception as e:
+                    lines.append(f"Cek update gagal: {e}")
+
+            def done():
+                self._remote_busy = False
+                LOG.info("[REMOTE] " + " | ".join(lines))
+                self._apply_products(load_products())
+                if manual:
+                    self._show_popup(home, "Update frame & produk", "\n".join(lines))
+            self._ui(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _confirm(self, title, body, yes_text, on_yes):
+        """Two-button question over the current screen."""
+        host = self.centralWidget()
+        dim = QWidget(host)
+        dim.setAttribute(Qt.WA_StyledBackground, True)
+        dim.setStyleSheet("background: rgba(26, 25, 24, 170);")
+        dim.setGeometry(0, 0, host.width(), host.height())
+        box = QWidget(dim)
+        box.setAttribute(Qt.WA_StyledBackground, True)
+        box.setStyleSheet(f"background: white; border: 4px solid {COLORS['pink']}; border-radius: 32px;")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(48, 36, 48, 36)
+        lay.setSpacing(18)
+        for text, css in ((title, f"color: {COLORS['pink_dk']}; font-size: 36px; font-weight: 800; "
+                                  f"font-family: '{FONT_DISPLAY}'; border: none;"),
+                          (body, f"color: {COLORS['ink']}; font-size: 22px; font-weight: 600; border: none;")):
+            lab = QLabel(text)
+            lab.setAlignment(Qt.AlignCenter)
+            lab.setWordWrap(True)
+            lab.setStyleSheet(css)
+            lay.addWidget(lab)
+        row = QHBoxLayout()
+        row.setSpacing(16)
+
+        def close():
+            dim.deleteLater()
+
+        def yes():
+            close()
+            on_yes()
+        for text, fn, primary in (("Batal", close, False), (yes_text, yes, True)):
+            b = QPushButton(text)
+            b.setFixedHeight(72)
+            b.setMinimumWidth(240)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setStyleSheet(
+                f"QPushButton {{ background: {COLORS['pink'] if primary else 'white'}; "
+                f"color: {'white' if primary else COLORS['ink']}; border: 2px solid {COLORS['pink']}; "
+                f"border-radius: 36px; font-size: 22px; font-weight: 900; padding: 0 28px; }}")
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        lay.addLayout(row)
+        bw = min(760, host.width() - 60)
+        box.setFixedWidth(bw)
+        box.setFixedHeight(min(host.height() - 40, lay.totalHeightForWidth(bw)))
+        box.move((host.width() - bw) // 2, max(20, (host.height() - box.height()) // 2))
+        dim.show()
+        dim.raise_()
+
+    def _app_update(self):
+        """Menu Admin > Update Aplikasi: newest version from the app's Drive folder."""
+        home = self.stack.widget(self.SCREEN_HOME)
+        if not getattr(sys, "frozen", False):
+            self._show_popup(home, "Update aplikasi",
+                             "Update otomatis hanya untuk NeoPhoto.exe. Sekarang aplikasi jalan dari file .py.")
+            return
+        up = self._drive_uploader()
+        if up is None:
+            self._show_popup(home, "Update aplikasi", "Google Drive belum login (Menu Admin > Login Google Drive).")
+            return
+        self._show_popup(home, "Update aplikasi", f"Versi sekarang {APP_VERSION}. Mengecek versi terbaru…")
+
+        def work():
+            try:
+                info = up.read_json(UPDATE_INFO_NAME)
+            except Exception as e:
+                self._ui(lambda m=f"Gagal cek update: {e}": self._show_popup(home, "Update aplikasi", m))
+                return
+            if not info or not remote_sync.is_newer(info.get("version"), APP_VERSION):
+                self._ui(lambda: self._show_popup(home, "Update aplikasi",
+                                                  f"Sudah versi terbaru ({APP_VERSION})."))
+                return
+            self._update_info = info
+            notes = str(info.get("notes") or "").strip()
+
+            def ask():
+                if getattr(self, "_popup", None) is not None:
+                    self._popup.deleteLater()
+                    self._popup = None
+                self._confirm(f"Update ke versi {info.get('version')}?",
+                              (notes + "\n\n" if notes else "") +
+                              f"Versi sekarang {APP_VERSION}. Aplikasi akan tertutup sebentar lalu "
+                              f"terbuka lagi. Jangan lakukan saat ada customer.",
+                              "Update sekarang", lambda: self._app_update_install(up, info))
+            self._ui(ask)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _app_update_install(self, up, info):
+        home = self.stack.widget(self.SCREEN_HOME)
+        self._show_popup(home, "Update aplikasi", "Mengunduh update…")
+        shown = {"pct": -10, "done": False}
+
+        def progress(frac):
+            pct = int(frac * 100)
+            if pct - shown["pct"] >= 10:
+                shown["pct"] = pct
+                self._ui(lambda: shown["done"] or
+                         self._show_popup(home, "Update aplikasi", f"Mengunduh update… {pct}%"))
+
+        def work():
+            import os as _o, shutil
+            try:
+                upd = BASE_DIR / "_update"
+                zpath = upd / Path(str(info.get("file") or "update.zip")).name
+                up.download(info["file_id"], zpath, progress)
+                want = str(info.get("sha256") or "").lower()
+                if want and remote_sync.sha256_file(zpath) != want:
+                    raise ValueError("file update rusak (checksum beda)")
+                exe_name = Path(sys.executable).name
+                new_dir = upd / "new"
+                shutil.rmtree(new_dir, ignore_errors=True)
+                new_dir.mkdir(parents=True)
+                new_exe = new_dir / exe_name
+                with zipfile.ZipFile(zpath) as z:
+                    member = next((n for n in z.namelist()
+                                   if Path(n).name.lower() == exe_name.lower()), None)
+                    if member is None:
+                        member = next((n for n in z.namelist() if n.lower().endswith(".exe")), None)
+                    if member is None:
+                        raise ValueError("tidak ada file .exe di dalam update")
+                    with z.open(member) as src, open(new_exe, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                bat = remote_sync.write_swap_script(BASE_DIR, new_exe, _o.getpid(), exe_name)
+            except Exception as e:
+                LOG.error(f"[UPDATE] failed: {e}")
+                shown["done"] = True
+                self._ui(lambda m=str(e): self._show_popup(home, "Update gagal", m))
+                return
+            shown["done"] = True
+
+            def go():
+                import subprocess
+                LOG.info(f"[UPDATE] {APP_VERSION} -> {info.get('version')}: restarting")
+                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(BASE_DIR), creationflags=flags, close_fds=True)
+                self.close()
+            self._ui(go)
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- Menu Admin > Atur Produk
+    PE_FIELDS = (
+        ("name", "Nama paket", "text", None),
+        ("id", "ID produk (unik, jangan diganti kalau sudah dipakai)", "text", None),
+        ("poses", "Jumlah pose", "int", None),
+        ("frame_dir", "Folder frame", "frames", None),
+        ("cut", "Potong kertas", "choice", [("none", "Tidak"), ("2inch", "Potong 2 inch")]),
+        ("paper_name", "Nama kertas printer (boleh kosong)", "text", None),
+        ("price", "Harga paket (Rp)", "int", None),
+        ("free_photos", "Foto gratis (0 = sama dengan pose)", "int", None),
+        ("bonus_price", "Harga foto bonus (Rp)", "int", None),
+        ("extra_print_price", "Harga cetak tambahan (Rp)", "int", None),
+        ("active", "Tampil di mesin", "choice", [(True, "Ya"), (False, "Tidak")]),
+    )
+
+    def _frame_dirs(self):
+        root = BASE_DIR / "frames"
+        dirs = sorted(d for d in root.iterdir() if d.is_dir() and any(d.glob("*.png"))) if root.exists() else []
+        return [f"frames/{d.name}" for d in dirs]
+
+    def _pe_button_css(self):
+        return (f"QPushButton {{ background: white; color: {COLORS['ink']}; border: 2px solid {COLORS['pink_soft']}; "
+                f"border-radius: 26px; font-size: 20px; font-weight: 800; padding: 0 22px; }}"
+                f"QPushButton:checked {{ background: {COLORS['pink']}; color: white; border-color: {COLORS['pink']}; }}")
+
+    def _build_products_screen(self):
+        screen = QWidget()
+        screen.setStyleSheet("background: transparent;")
+        root = QVBoxLayout(screen)
+        root.setContentsMargins(60, 24, 60, 16)
+        root.setSpacing(12)
+        head = QHBoxLayout()
+        title = QLabel("Atur Produk")
+        title.setStyleSheet(f"color: {COLORS['ink']}; font-size: 44px; font-weight: 800; "
+                            f"font-family: '{FONT_DISPLAY}'; background: transparent;")
+        head.addWidget(title)
+        head.addStretch(1)
+        self.pe_status = QLabel("")
+        self.pe_status.setWordWrap(True)
+        self.pe_status.setMaximumWidth(520)
+        self.pe_status.setStyleSheet(f"color: {COLORS['danger']}; font-size: 20px; font-weight: 800; "
+                                     f"background: transparent;")
+        head.addWidget(self.pe_status)
+        head.addSpacing(16)
+        for text, fn, primary, w in (("Kembali", self._reset_to_home, False, 170),
+                                     ("Simpan di mesin ini", self._pe_save_local, False, 290),
+                                     ("Simpan ke semua mesin", self._pe_save_all, True, 320)):
+            b = QPushButton(text)
+            b.setFixedSize(w, 64)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setStyleSheet(
+                f"QPushButton {{ background: {COLORS['pink'] if primary else 'white'}; "
+                f"color: {'white' if primary else COLORS['ink']}; border: 2px solid {COLORS['pink']}; "
+                f"border-radius: 32px; font-size: 21px; font-weight: 900; }}")
+            b.clicked.connect(fn)
+            head.addWidget(b)
+        root.addLayout(head)
+
+        body = QHBoxLayout()
+        body.setSpacing(24)
+        # left: the products
+        left = QVBoxLayout()
+        left.setSpacing(10)
+        lscroll = QScrollArea()
+        lscroll.setWidgetResizable(True)
+        lscroll.setFixedWidth(400)
+        lscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        lscroll.setStyleSheet("QScrollArea { border: none; background: transparent; }"
+                              "QScrollArea > QWidget > QWidget { background: transparent; }")
+        lhost = QWidget()
+        self.pe_list = QVBoxLayout(lhost)
+        self.pe_list.setContentsMargins(0, 0, 0, 0)
+        self.pe_list.setSpacing(10)
+        lscroll.setWidget(lhost)
+        enable_touch_scroll(lscroll)
+        left.addWidget(lscroll, 1)
+        for text, fn in (("+ Produk baru", self._pe_add), ("Hapus produk ini", self._pe_delete)):
+            b = QPushButton(text)
+            b.setFixedSize(400, 60)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setStyleSheet(f"QPushButton {{ background: white; color: {COLORS['ink']}; "
+                            f"border: 2px dashed {COLORS['pink']}; border-radius: 30px; "
+                            f"font-size: 20px; font-weight: 900; }}")
+            b.clicked.connect(fn)
+            left.addWidget(b)
+        body.addLayout(left)
+        # right: the form
+        card = QWidget()
+        card.setAttribute(Qt.WA_StyledBackground, True)
+        card.setStyleSheet("background: rgba(255,255,255,0.85); border-radius: 22px;")
+        grid = QGridLayout(card)
+        grid.setContentsMargins(28, 18, 28, 18)
+        grid.setHorizontalSpacing(24)
+        grid.setVerticalSpacing(8)
+        field_css = f"""
+            QLineEdit {{ background: white; color: {COLORS['ink']}; border: 2px solid {COLORS['pink_soft']};
+                         border-radius: 12px; padding: 0 14px; font-size: 22px; font-weight: 600; }}
+            QLineEdit:focus {{ border: 3px solid {COLORS['pink']}; }}"""
+        self._pe_widgets = {}
+        self._pe_line_edits = set()
+        for row, (key, label, kind, choices) in enumerate(self.PE_FIELDS):
+            lab = QLabel(label)
+            lab.setWordWrap(True)
+            lab.setFixedWidth(340)
+            lab.setStyleSheet(f"color: {COLORS['ink']}; font-size: 20px; font-weight: 700; background: transparent;")
+            grid.addWidget(lab, row, 0)
+            if kind in ("text", "int"):
+                w = QLineEdit()
+                w.setFixedHeight(50)
+                w.setStyleSheet(field_css)
+                if kind == "int":
+                    w.setValidator(QRegExpValidator(QRegExp(r"[0-9]{0,9}")))
+                    w.setMaximumWidth(260)
+                w.installEventFilter(self)
+                self._pe_line_edits.add(w)
+                grid.addWidget(w, row, 1)
+                self._pe_widgets[key] = (kind, w)
+            else:
+                strip = QScrollArea()
+                strip.setWidgetResizable(True)
+                strip.setFixedHeight(64)
+                strip.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                strip.setStyleSheet("QScrollArea { border: none; background: transparent; }"
+                                    "QScrollArea > QWidget > QWidget { background: transparent; }")
+                host = QWidget()
+                hl = QHBoxLayout(host)
+                hl.setContentsMargins(0, 0, 0, 0)
+                hl.setSpacing(10)
+                strip.setWidget(host)
+                enable_touch_scroll(strip)
+                grid.addWidget(strip, row, 1)
+                slot = {"row": hl, "buttons": []}
+                if kind == "choice":
+                    self._pe_fill_choices(slot, choices)
+                self._pe_widgets[key] = (kind, slot)
+        body.addWidget(card, 1)
+        root.addLayout(body, 1)
+        self.pe_keyboard = OnScreenKeyboard()
+        root.addWidget(self.pe_keyboard, 0, Qt.AlignHCenter)
+        self.stack.addWidget(screen)
+        self.SCREEN_PRODUCTS = self.stack.indexOf(screen)
+
+    def _pe_fill_choices(self, slot, choices):
+        row = slot["row"]
+        while row.count():
+            item = row.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        slot["buttons"] = []
+        for value, text in choices:
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            b.setFixedHeight(52)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet(self._pe_button_css())
+            row.addWidget(b)
+            slot["buttons"].append((value, b))
+        row.addStretch(1)
+
+    def _open_products(self):
+        if not hasattr(self, "SCREEN_PRODUCTS"):
+            self._build_products_screen()
+        dirs = self._frame_dirs()
+        self._pe_fill_choices(self._pe_widgets["frame_dir"][1], [(d, d.split("/", 1)[-1]) for d in dirs])
+        self._pe_items = [self._pe_filled(p) for p in apply_product_overrides(base_products())]
+        self._pe_sel = 0 if self._pe_items else -1
+        self.pe_status.setText("")
+        self._pe_refresh_list()
+        self._pe_load_form()
+        LOG.info("[ADMIN] product editor opened")
+        self.stack.setCurrentIndex(self.SCREEN_PRODUCTS)
+
+    @staticmethod
+    def _pe_filled(p):
+        """Product with the values it really uses filled in (prices from config "pricing"
+        when the product has none), so the form shows them and unchanged ones compare equal."""
+        q = dict(p)
+        for k in ("price", "free_photos", "bonus_price", "extra_print_price"):
+            q[k] = _price(p, k)
+        q["cut"] = p.get("cut") or "none"
+        q["paper_name"] = p.get("paper_name") or ""
+        q["active"] = _is_active(p)
+        return q
+
+    def _pe_refresh_list(self):
+        while self.pe_list.count():
+            item = self.pe_list.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for i, p in enumerate(self._pe_items):
+            text = str(p.get("name") or p.get("id") or "?")
+            if not p.get("active", True):
+                text += "  (disembunyikan)"
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setChecked(i == self._pe_sel)
+            b.setFixedHeight(64)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet(self._pe_button_css().replace("border-radius: 26px", "border-radius: 16px"))
+            b.clicked.connect(partial(self._pe_select, i))
+            self.pe_list.addWidget(b)
+        self.pe_list.addStretch(1)
+
+    def _pe_select(self, i):
+        self._pe_commit_form()
+        self._pe_sel = i
+        self._pe_refresh_list()
+        self._pe_load_form()
+
+    def _pe_load_form(self):
+        p = self._pe_items[self._pe_sel] if 0 <= self._pe_sel < len(self._pe_items) else {}
+        first = None
+        for key, (kind, w) in self._pe_widgets.items():
+            val = p.get(key, "")
+            if kind in ("text", "int"):
+                w.setText("" if val is None else str(val))
+                w.setEnabled(bool(p))
+                first = first or w
+            else:
+                if key == "active":
+                    val = _is_active(p) if p else True
+                matched = False
+                for value, b in w["buttons"]:
+                    on = str(value) == str(val)
+                    b.setChecked(on)
+                    matched = matched or on
+                    b.setEnabled(bool(p))
+                if not matched and w["buttons"] and key == "cut":
+                    w["buttons"][0][1].setChecked(True)
+        self.pe_keyboard.target = first
+
+    def _pe_commit_form(self):
+        if not (0 <= self._pe_sel < len(self._pe_items)):
+            return
+        p = self._pe_items[self._pe_sel]
+        for key, (kind, w) in self._pe_widgets.items():
+            if kind == "text":
+                p[key] = w.text().strip()
+            elif kind == "int":
+                txt = w.text().strip()
+                p[key] = int(txt) if txt.isdigit() else 0
+            else:
+                picked = [value for value, b in w["buttons"] if b.isChecked()]
+                if picked:
+                    p[key] = picked[0]
+
+    def _pe_add(self):
+        self._pe_commit_form()
+        ids = {str(p.get("id")) for p in self._pe_items}
+        n = 1
+        while f"produk{n}" in ids:
+            n += 1
+        dirs = self._frame_dirs()
+        self._pe_items.append({"id": f"produk{n}", "name": f"Produk {n}", "poses": 4,
+                               "frame_dir": dirs[0] if dirs else "frames", "cut": "none", "paper_name": "",
+                               "price": _price({}, "price"), "free_photos": 0,
+                               "bonus_price": _price({}, "bonus_price"),
+                               "extra_print_price": _price({}, "extra_print_price"), "active": True})
+        self._pe_sel = len(self._pe_items) - 1
+        self._pe_refresh_list()
+        self._pe_load_form()
+
+    def _pe_delete(self):
+        if not (0 <= self._pe_sel < len(self._pe_items)):
+            return
+        gone = self._pe_items.pop(self._pe_sel)
+        self._pe_sel = min(self._pe_sel, len(self._pe_items) - 1)
+        self._pe_refresh_list()
+        self._pe_load_form()
+        self.pe_status.setText(f"{gone.get('name') or gone.get('id')} dihapus (belum disimpan)")
+
+    def _pe_validate(self):
+        self._pe_commit_form()
+        seen = set()
+        for i, p in enumerate(self._pe_items):
+            pid = str(p.get("id") or "").strip()
+            if not pid or len(pid) > 60 or re.search(r"[\\/\"']", pid):
+                return i, "ID belum diisi, atau berisi tanda / \\ \" '"
+            if pid in seen:
+                return i, f"ID {pid} dipakai dua kali"
+            seen.add(pid)
+            if not str(p.get("name") or "").strip():
+                return i, "Nama paket belum diisi"
+            if int(p.get("poses") or 0) < 1:
+                return i, "Jumlah pose minimal 1"
+        if not any(p.get("active", True) for p in self._pe_items):
+            return -1, "Minimal satu produk harus tampil"
+        return None, ""
+
+    def _pe_check(self):
+        i, why = self._pe_validate()
+        if why:
+            if i is not None and i >= 0:
+                self._pe_sel = i
+                self._pe_refresh_list()
+                self._pe_load_form()
+            self.pe_status.setText(why)
+            return False
+        return True
+
+    def _pe_done(self, msg):
+        self._reset_to_home()
+        self._apply_products(load_products())
+        self._show_popup(self.stack.widget(self.SCREEN_HOME), "Produk tersimpan", msg)
+
+    def _pe_save_local(self):
+        """Only this booth: the differences from the shared list go into config.json."""
+        if not self._pe_check():
+            return
+        norm = lambda v: str(v).strip().lower()
+        base = {str(p.get("id")): p for p in base_products()}
+        over = {}
+        for p in self._pe_items:
+            pid = str(p["id"])
+            b = base.get(pid)
+            if b is None:
+                over[pid] = {k: v for k, v in p.items() if k != "id"}
+                continue
+            b = self._pe_filled(b)
+            diff = {k: p.get(k) for k in PRODUCT_FIELDS if norm(p.get(k, "")) != norm(b.get(k, ""))}
+            if diff:
+                over[pid] = diff
+        kept = {str(p["id"]) for p in self._pe_items}
+        for pid in base:
+            if pid not in kept:
+                over[pid] = {"active": False}
+        try:
+            save_config_values({"product_overrides": over})
+        except Exception as e:
+            self.pe_status.setText(f"Gagal simpan: {e}")
+            return
+        LOG.info(f"[PRODUCTS] booth-only changes saved for {len(over)} product(s)")
+        self._pe_done("Perubahan hanya berlaku di mesin ini.")
+
+    def _pe_save_all(self):
+        """Every booth: the whole list goes to products.json in the app's Drive folder."""
+        if not self._pe_check():
+            return
+        up = self._drive_uploader()
+        if up is None:
+            self.pe_status.setText("Google Drive belum login (Menu Admin > Login Google Drive)")
+            return
+        rows = [dict(p) for p in self._pe_items]
+        self.pe_status.setText("Menyimpan ke Google Drive…")
+
+        def work():
+            try:
+                up.write_json(PRODUCTS_CENTRAL_NAME, {
+                    "products": rows, "updated_by": str(cfg_get("booth_name", "") or ""),
+                    "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+                store_central_products(rows)
+                save_config_values({"product_overrides": {}})
+            except Exception as e:
+                LOG.error(f"[PRODUCTS] shared list save failed: {e}")
+                self._ui(lambda m=f"Gagal simpan ke Drive: {e}": self.pe_status.setText(m))
+                return
+            LOG.info(f"[PRODUCTS] shared list saved ({len(rows)} product(s))")
+            self._ui(lambda: self._pe_done(
+                "Daftar produk tersimpan untuk semua mesin. Mesin lain ikut berubah saat cek berikutnya "
+                "(atau Menu Admin > Update Frame & Produk)."))
+        threading.Thread(target=work, daemon=True).start()
 
     def _gdrive_login(self):
         """Menu Admin > Login Google Drive: open the browser sign-in now (on purpose,
