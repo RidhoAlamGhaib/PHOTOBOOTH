@@ -768,7 +768,7 @@ class BcaQrisClient:
                  f"merchant={self.merchant_id or '-'} terminal={self.terminal_id or '-'}")
         self._token, self._token_until = None, 0.0
         self._refs = {}             # order_id -> BCA referenceNo
-        self._prefs = {}            # order_id -> partnerReferenceNo sent to BCA (letters / digits only)
+        self._prefs = {}            # order_id -> partnerReferenceNo sent to BCA (digits only)
         self._details = {}
         self._mock_paid = set()
         self._lock = threading.Lock()
@@ -848,6 +848,18 @@ class BcaQrisClient:
             "X-SIGNATURE": base64.b64encode(sig).decode(), "X-PARTNER-ID": BCA_PARTNER_ID,
             "X-EXTERNAL-ID": ext, "CHANNEL-ID": BCA_CHANNEL_ID})
 
+    @staticmethod
+    def _pref_for(order_id):
+        """partnerReferenceNo for an order: digits only, like BCA's own examples
+        ("2024090100000000000001"); BCA's sandbox refuses letters (4004700). The booth's
+        NEO-<yyyymmddHHMMSS>-<hex> id becomes <yyyymmddHHMMSS><hex as 8 digits> (22 digits),
+        so it can always be worked out again from the order id."""
+        m = re.fullmatch(r"[A-Za-z]*-?(\d{14})-([0-9a-fA-F]{1,8})", order_id or "")
+        if m:
+            return m.group(1) + f"{int(m.group(2), 16) % 10 ** 8:08d}"
+        import hashlib
+        return str(int(hashlib.sha256((order_id or "").encode()).hexdigest(), 16))[:22]
+
     def charge(self, order_id, amount):
         amount = int(amount)
         if self.mock:
@@ -858,7 +870,7 @@ class BcaQrisClient:
         # booth's countdown; the booth keeps checking for GRACE_S after that.
         until = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7))) \
             + datetime.timedelta(seconds=max(300, int(PAYMENT_TIMEOUT_MINUTES) * 60) + 20)
-        pref = re.sub(r"[^A-Za-z0-9]", "", order_id)[:64]      # BCA: alphanumeric only
+        pref = self._pref_for(order_id)
         self._prefs[order_id] = pref
         out = self._call(BCA_PATH_GENERATE, {
             "partnerReferenceNo": pref,
@@ -879,7 +891,7 @@ class BcaQrisClient:
         if self.mock:
             with self._lock:
                 return "settlement" if order_id in self._mock_paid else "pending"
-        pref = self._prefs.get(order_id) or re.sub(r"[^A-Za-z0-9]", "", order_id)[:64]
+        pref = self._prefs.get(order_id) or self._pref_for(order_id)
         body = {"originalPartnerReferenceNo": pref, "serviceCode": BCA_SERVICE_CODE,
                 "merchantId": self.merchant_id,
                 "additionalInfo": {"terminalId": self.terminal_id}}
