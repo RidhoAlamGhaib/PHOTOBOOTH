@@ -68,7 +68,10 @@ class BoothRemoteController extends Controller
             'min' => max(1, min(60, (int) $r->input('min', 1))),
             'opened' => time(),
         ], self::TTL);
-        Cache::put(self::ck($key, ':state'), ['phase' => 'ready', 'message' => 'Siap!', 'taken' => 0], self::TTL);
+        // Until the booth's first sync: what the phone shows, with the booth's limits.
+        Cache::put(self::ck($key, ':state'), ['phase' => 'ready', 'message' => 'Menghubungkan ke mesin…', 'taken' => 0,
+            'max' => max(1, min(60, (int) $r->input('max', 20))), 'min' => max(1, min(60, (int) $r->input('min', 1))),
+            'count' => 0, 'can_shoot' => false, 'can_finish' => false], self::TTL);
         Cache::put(self::ck($key, ':seq'), 0, self::TTL);
         Cache::put(self::ck($key, ':photos'), 0, self::TTL);
         Log::info('[remote] open ' . substr($key, 0, 6) . '… ' . (string) $r->input('machine', ''));

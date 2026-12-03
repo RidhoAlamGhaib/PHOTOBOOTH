@@ -124,7 +124,7 @@
     else if (s.phase === 'saving') { big.textContent = '📸'; big.style.display = 'flex'; }
     else big.style.display = 'none';
     $('hint').textContent = (s.taken || 0) < (s.min || 1)
-      ? 'Minimal ' + s.min + ' foto sebelum SELESAI'
+      ? 'Minimal ' + (s.min || 1) + ' foto sebelum SELESAI'
       : 'Foto sampai puas, tekan SELESAI kalau sudah cukup';
     if ((s.photos || 0) > photos) addThumbs(s.photos);
     lastTaken = s.taken || 0;

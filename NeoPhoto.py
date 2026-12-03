@@ -3444,7 +3444,7 @@ class MainWindow(QMainWindow):
             self._products_timer.setInterval(max(1, int(PRODUCTS_REFRESH_MIN)) * 60 * 1000)
             self._products_timer.timeout.connect(self._refresh_products)
             self._products_timer.start()
-        self._start_remote_sync()
+        self._start_drive_sync()
 
     def _refresh_products(self):
         def _work():
@@ -9533,7 +9533,7 @@ class MainWindow(QMainWindow):
 
         def sync_now():
             close_overlay()
-            self._remote_sync(manual=True)
+            self._drive_sync(manual=True)
 
         def products():
             close_overlay()
@@ -9583,19 +9583,19 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(30000, lambda: self._exit_overlay is dim and close_overlay())
 
     # ================= REMOTE: FRAMES, PRODUCTS, APP UPDATES =================
-    def _start_remote_sync(self):
+    def _start_drive_sync(self):
         """Check frames / products / updates now and then, only while the home screen is idle."""
         self._update_info = None
-        self._remote_busy = False
-        self._remote_timer = QTimer(self)
-        self._remote_timer.timeout.connect(lambda: self._remote_sync(manual=False))
+        self._drive_sync_busy = False
+        self._drive_sync_timer = QTimer(self)
+        self._drive_sync_timer.timeout.connect(lambda: self._drive_sync(manual=False))
         try:
             mins = int(cfg_get("remote.sync_minutes", 30) or 0)
         except (TypeError, ValueError):
             mins = 30
         if mins > 0:
-            self._remote_timer.start(mins * 60 * 1000)
-            QTimer.singleShot(20000, lambda: self._remote_sync(manual=False))
+            self._drive_sync_timer.start(mins * 60 * 1000)
+            QTimer.singleShot(20000, lambda: self._drive_sync(manual=False))
 
     def _drive_uploader(self):
         """Drive access with the saved login, or None (never opens a sign-in)."""
@@ -9607,15 +9607,15 @@ class MainWindow(QMainWindow):
         return GDriveUploader(cfg.get("client_secrets_path", "client_secret.json"),
                               cfg.get("folder_id", ""), cfg.get("token_path", "oauth_token.json"))
 
-    def _remote_sync(self, manual=False):
+    def _drive_sync(self, manual=False):
         home = self.stack.widget(self.SCREEN_HOME)
-        if self._remote_busy:
+        if self._drive_sync_busy:
             if manual:
                 self._show_popup(home, "Update frame & produk", "Masih berjalan, tunggu sebentar.")
             return
         if not manual and self.stack.currentIndex() != self.SCREEN_HOME:
             return
-        self._remote_busy = True
+        self._drive_sync_busy = True
         if manual:
             self._show_popup(home, "Update frame & produk", "Mengecek Google Drive…")
 
@@ -9661,7 +9661,7 @@ class MainWindow(QMainWindow):
                     lines.append(f"Cek update gagal: {e}")
 
             def done():
-                self._remote_busy = False
+                self._drive_sync_busy = False
                 LOG.info("[REMOTE] " + " | ".join(lines))
                 self._apply_products(load_products())
                 if manual:

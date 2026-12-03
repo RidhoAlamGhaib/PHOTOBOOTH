@@ -18,6 +18,11 @@ if errorlevel 1 (
   echo   .venv-build\Scripts\python.exe -m pip install mediapipe
   pause
 )
+".venv-build\Scripts\python.exe" tools\check_code.py
+if errorlevel 1 (
+  pause
+  exit /b 1
+)
 ".venv-build\Scripts\python.exe" -m PyInstaller --noconfirm --onefile --clean --windowed --name NeoPhoto ^
   --add-data "EDSDK\Dll;EDSDK\Dll" ^
   --add-data "stickers;stickers" --add-data "foto_bareng;foto_bareng" --add-data "models;models" ^
