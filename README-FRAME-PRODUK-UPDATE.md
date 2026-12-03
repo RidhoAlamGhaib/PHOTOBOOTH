@@ -58,6 +58,9 @@ Frame bukan rahasia, jadi folder ini boleh publik. Jangan taruh file lain yang r
 
 Catatan:
 - "Tampil di mesin: Tidak" = paket disembunyikan tanpa dihapus.
+- "Bisa dibeli di mesin (QRIS): Tidak, hanya kode dari kasir" = paket tidak muncul di pilihan
+  paket saat mesin mode QRIS; customer beli di website kasir lalu masukkan kode di mesin. Paket
+  dengan nama berisi **BigRoom** otomatis "kasir saja" selama kolom ini belum diubah.
 - **ID produk** jangan diganti kalau paket sudah pernah dijual (laporan & kupon memakai ID).
 - Folder frame yang bisa dipilih = sub-folder `frames\` yang berisi PNG. Frame baru dari Drive
   langsung muncul di pilihan.

@@ -1084,7 +1084,7 @@ PRODUCTS_CENTRAL = BASE_DIR / "products_central.json"
 PRODUCTS_CENTRAL_NAME = "products.json"
 UPDATE_INFO_NAME = "update.json"      # written by tools/publish_update.py
 PRODUCT_FIELDS = ("name", "poses", "frame_dir", "cut", "paper_name", "price", "free_photos",
-                  "bonus_price", "extra_print_price", "active")
+                  "bonus_price", "extra_print_price", "active", "booth_sale")
 
 
 def _central_products():
@@ -1125,6 +1125,16 @@ def apply_product_overrides(base):
 
 def _is_active(p):
     return str(p.get("active", True)) not in ("0", "false", "False", "")
+
+
+def sold_at_booth(p):
+    """False for packages sold only at the cashier website: the machine does not offer them
+    for QRIS, the customer comes with a code (coupon) instead. Product field "booth_sale";
+    when it is not set, BigRoom packages are cashier-only."""
+    v = p.get("booth_sale")
+    if v is None or v == "":
+        return "bigroom" not in str(p.get("name", "")).lower().replace(" ", "")
+    return str(v) not in ("0", "false", "False")
 
 
 def store_central_products(products):
@@ -3478,7 +3488,7 @@ class MainWindow(QMainWindow):
         self.layout_buttons = []
         self._lp_selected_layout = None
         self.layout_strip.addStretch()
-        for layout_def in self.layouts:
+        for layout_def in self._sale_layouts():
             card = self._make_layout_card(layout_def)
             self.layout_strip.addWidget(card)
             self.layout_buttons.append((card, layout_def))
@@ -3868,7 +3878,7 @@ class MainWindow(QMainWindow):
         self.layout_strip.addStretch()
         self.layout_buttons = []
         self._lp_selected_layout = None
-        for layout_def in self.layouts:
+        for layout_def in self._sale_layouts():
             card = self._make_layout_card(layout_def)
             self.layout_strip.addWidget(card)
             self.layout_buttons.append((card, layout_def))
@@ -4021,7 +4031,8 @@ class MainWindow(QMainWindow):
     def _confirm_layout_selection(self):
         chosen = self._lp_selected_layout
         if chosen is None:
-            chosen = self.layouts[0] if self.layouts else self.current_layout
+            sale = self._sale_layouts()
+            chosen = sale[0] if sale else self.current_layout
         self._pick_layout(chosen)
 
     def _fit_lp_layout(self):
@@ -4080,23 +4091,34 @@ class MainWindow(QMainWindow):
         pc_h = max(60, avail_h)
         self.lp_preview_container.setGeometry(pc_x, pc_y, pc_w, pc_h)
         chosen = self._lp_selected_layout
-        if chosen is None and self.layouts:
-            chosen = self.current_layout if self.current_layout in self.layouts else self.layouts[0]
+        sale = self._sale_layouts()
+        if chosen is None and sale:
+            chosen = self.current_layout if self.current_layout in sale else sale[0]
             self._on_layout_card_clicked(chosen, self.layout_buttons[
                 next((i for i, (_, l) in enumerate(self.layout_buttons) if l is chosen), 0)
             ][0])
         elif chosen is not None:
             self._render_lp_preview(chosen)
 
+    def _sale_layouts(self):
+        """Packages the customer can buy on this machine (BigRoom etc. only via the cashier)."""
+        return [lay for lay in self.layouts or [] if sold_at_booth(lay)]
+
     def _goto_layout_picker(self):
         if coupon_mode():
             self._goto_coupon_input()
             return
-        if not self.layouts:
+        sale = self._sale_layouts()
+        if not sale:
+            if self.layouts:                      # only cashier packages on this machine
+                LOG.warning("[PRODUCTS] no package is sold at the machine (all cashier-only)")
+                self._show_popup(self.stack.widget(self.SCREEN_HOME), "Beli di kasir ya, Kak",
+                                 "Paket ini dibeli di kasir. Setelah bayar, masukkan kodenya di mesin.")
+                return
             self._pick_layout(self.current_layout)
             return
-        if len(self.layouts) == 1:
-            self._pick_layout(self.layouts[0])
+        if len(sale) == 1:
+            self._pick_layout(sale[0])
             return
         self.stack.setCurrentIndex(self.SCREEN_LAYOUTS)
         QTimer.singleShot(0, self._fit_lp_layout)
@@ -9902,6 +9924,8 @@ class MainWindow(QMainWindow):
         ("bonus_price", "Harga foto bonus (Rp)", "int", None),
         ("extra_print_price", "Harga cetak tambahan (Rp)", "int", None),
         ("active", "Tampil di mesin", "choice", [(True, "Ya"), (False, "Tidak")]),
+        ("booth_sale", "Bisa dibeli di mesin (QRIS)", "choice",
+         [(True, "Ya"), (False, "Tidak, hanya kode dari kasir")]),
     )
 
     def _frame_dirs(self):
@@ -10077,6 +10101,7 @@ class MainWindow(QMainWindow):
         q["cut"] = p.get("cut") or "none"
         q["paper_name"] = p.get("paper_name") or ""
         q["active"] = _is_active(p)
+        q["booth_sale"] = sold_at_booth(p)
         return q
 
     def _pe_refresh_list(self):
@@ -10088,6 +10113,8 @@ class MainWindow(QMainWindow):
             text = str(p.get("name") or p.get("id") or "?")
             if not p.get("active", True):
                 text += "  (disembunyikan)"
+            elif not sold_at_booth(p):
+                text += "  (kasir saja)"
             b = QPushButton(text)
             b.setCheckable(True)
             b.setChecked(i == self._pe_sel)
@@ -10117,6 +10144,8 @@ class MainWindow(QMainWindow):
             else:
                 if key == "active":
                     val = _is_active(p) if p else True
+                elif key == "booth_sale":
+                    val = sold_at_booth(p) if p else True
                 matched = False
                 for value, b in w["buttons"]:
                     on = str(value) == str(val)
