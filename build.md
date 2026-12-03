@@ -25,7 +25,10 @@ py -m venv .venv-build
 python -m pip install --upgrade pip
 pip install pyinstaller pyqt5 opencv-python numpy pillow qrcode google-api-python-client google-auth google-auth-oauthlib pywin32 truststore certifi PyQtWebEngine
 pip install mediapipe
+pip install cryptography
 ```
+
+`cryptography` is only for the tools (`tools\bca_test.py`, `tools\make_bca_key.py`); the app works without it.
 
 `mediapipe`: any recent version (0.10.x or 1.x, every Python 3 version). Install it **inside** `.venv-build` (after `activate`, or `.venv-build\Scripts\python.exe -m pip install mediapipe`), not with `py -m pip`. The face model `models\face_landmarker.task` is in the repo and goes into the exe. mediapipe also installs `opencv-contrib-python`; that is fine (same `cv2`, more modules). If `import cv2` breaks after it, run `pip uninstall -y opencv-python opencv-contrib-python` then `pip install opencv-contrib-python`.
 
@@ -164,7 +167,8 @@ NeoPhoto\
 ├─ _internal\            <- only without --onefile (don't touch)
 ├─ EDSDK.dll, EdsImage.dll  <- only if you didn't bundle them with --add-data
 ├─ config.json
-├─ client_secret.json    (optional)
+├─ client_secret.json    (Drive, products, updates)
+├─ oauth_token.json      (Drive login, same file on every booth)
 ├─ frames\
 ├─ models\
 ├─ fonts\
@@ -248,7 +252,8 @@ Menu Admin: the ADMIN button on the home screen (or tap the top-left corner 3 ti
 1. Raise `APP_VERSION` in `NeoPhoto.py` (e.g. `2026.12.2` → `2026.12.3`).
 2. Run `build.bat`.
 3. With the same `oauth_token.json`, `client_secret.json` and `config.json` (`gdrive.folder_id`) as
-   the booths in the project folder: `py tools\publish_update.py --notes "what changed"`.
+   the booths in the project folder:
+   `.venv-build\Scripts\python.exe tools\publish_update.py --notes "what changed"`
 4. On each booth: Menu Admin → Update Aplikasi → Update sekarang (only from the home screen, no
    customer). Rollback: close the app, copy `_update\NeoPhoto.prev.exe` over `NeoPhoto.exe`.
 
@@ -262,5 +267,6 @@ Only `NeoPhoto.exe` is replaced. Booths older than 2026.12.2 have no update butt
 - Stickers / foto bareng sets / fonts: copy the folders next to the exe.
 
 **BCA QRIS keys** are part of `NeoPhoto.py` (not config): after filling them, rebuild and publish
-like any code change. `py tools\bca_test.py` checks the keys without opening the app;
-`py tools\make_bca_key.py C:\Bcakey` makes a new RSA key pair.
+like any code change. With the build venv's Python (`.venv-build\Scripts\python.exe`):
+`tools\bca_test.py` checks the keys without opening the app, `tools\make_bca_key.py C:\Bcakey`
+makes a new RSA key pair (keep it outside the project folder).
