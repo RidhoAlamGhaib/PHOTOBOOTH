@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def bca_settings():
-    tree = ast.parse((ROOT / "NeoPhoto.py").read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "NeoPhoto.py").read_text(encoding="utf-8-sig"))
     out = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):

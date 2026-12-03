@@ -29,7 +29,7 @@ SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 
 
 def app_version():
-    m = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', (ROOT / "NeoPhoto.py").read_text(encoding="utf-8"), re.M)
+    m = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', (ROOT / "NeoPhoto.py").read_text(encoding="utf-8-sig"), re.M)
     if not m:
         sys.exit("APP_VERSION not found in NeoPhoto.py")
     return m.group(1)
