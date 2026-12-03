@@ -390,6 +390,9 @@ _FALLBACK_DEFAULTS = {
     # Empty password = just a confirm button.
     "admin": {
         "exit_password": "1234",
+        # Superadmin (owner / IT): Login Google Drive, Atur Produk and the sensitive
+        # settings. Empty = the admin password opens everything (as before).
+        "super_password": "",
     },
     "customer_form": {
         "enabled":  True,
@@ -528,7 +531,8 @@ SETTINGS_SPEC = [
     ("Mesin", [
         ("booth_name", "Nama / nomor mesin", "text", None),
         ("outlet", "Outlet", "text", None),
-        ("admin.exit_password", "Password admin (kosong = tanpa password)", "text", None),
+        ("admin.exit_password", "Password admin / karyawan (kosong = tanpa password)", "text", None),
+        ("admin.super_password", "Password superadmin (kosong = password admin bisa semua)", "text", None),
     ]),
     ("Pembayaran", [
         ("payment.mode", "Cara mulai sesi", "choice", [("qris", "Bayar QRIS"), ("coupon", "Kode kupon")]),
@@ -565,9 +569,11 @@ SETTINGS_SPEC = [
         ("stickers.soft_file", "Sticker di soft file (foto yang disimpan & di-upload)", "choice", _YES_NO),
         ("foto_bareng.enabled", "Foto bareng (PNG di live view & foto)", "choice", _YES_NO),
     ]),
-    ("Cetak & upload", [
+    ("Cetak", [
         ("printing.enabled", "Cetak foto", "choice", _YES_NO),
         ("printing.max_extra_prints", "Maks. cetak tambahan", "int", None),
+    ]),
+    ("Google Drive & soft file", [
         ("gdrive.enabled", "Upload ke Google Drive", "choice", _YES_NO),
         ("gdrive.event_name", "Nama event (folder Drive)", "text", None),
         ("individual_photos.upload_all", "Soft file: semua foto, termasuk yang tidak dipilih customer",
@@ -590,6 +596,10 @@ SETTINGS_SPEC = [
         ("ui.backgrounds.print", "Background: cetak & selesai", "background", None),
     ]),
 ]
+
+
+# Sections only the superadmin sees (when admin.super_password is set).
+SUPER_SECTIONS = {"Mesin", "Pembayaran", "Google Drive & soft file", "Frame, produk & update"}
 
 
 def _load_gdrive_config():
@@ -9067,6 +9077,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_upload_session, daemon=True).start()
 
     def _reset_to_home(self):
+        self._admin_level = None            # admin rights end with the settings / editor screen
         self._remote_close()
         self._customer = {}
         self._promo = None
@@ -9149,8 +9160,11 @@ class MainWindow(QMainWindow):
         admin menu: settings or quit."""
         if self._exit_overlay is not None:
             return
-        pw = str((CONFIG.get("admin", {}) or {}).get("exit_password", "") or "")
-        if not pw:
+        acfg = CONFIG.get("admin", {}) or {}
+        pw = str(acfg.get("exit_password", "") or "")
+        spw = str(acfg.get("super_password", "") or "")
+        if not pw and not spw:
+            self._admin_level = "super"
             self._admin_menu()
             return
         host = self.centralWidget()
@@ -9171,7 +9185,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(title)
         ed = None
         kb = None
-        if pw:
+        if pw or spw:
             ed = QLineEdit()
             ed.setEchoMode(QLineEdit.Password)
             ed.setPlaceholderText("Password admin")
@@ -9216,11 +9230,18 @@ class MainWindow(QMainWindow):
             dim.deleteLater()
 
         def try_exit():
-            if pw and ed.text() != pw:
+            typed = ed.text() if ed is not None else ""
+            if spw and typed == spw:
+                level = "super"
+            elif not pw or typed == pw:
+                level = "staff" if spw else "super"      # no superadmin password: as before
+            else:
                 err.setText("Password salah")
                 ed.clear()
                 LOG.warning("[ADMIN] wrong admin password")
                 return
+            self._admin_level = level
+            LOG.info(f"[ADMIN] menu opened ({'superadmin' if level == 'super' else 'karyawan'})")
             close_overlay()
             self._admin_menu()
 
@@ -9292,8 +9313,13 @@ class MainWindow(QMainWindow):
             QPushButton:checked {{ background: {COLORS['pink']}; color: white; border-color: {COLORS['pink']}; }}"""
         self._st_widgets = {}
         self._st_line_edits = set()
+        self._st_cards = {}             # section -> card (hidden for staff when sensitive)
+        self._st_section = {}           # config key -> section
         for section, fields in SETTINGS_SPEC:
             card = QWidget()
+            self._st_cards[section] = card
+            for key, *_ in fields:
+                self._st_section[key] = section
             card.setAttribute(Qt.WA_StyledBackground, True)
             card.setStyleSheet("background: rgba(255,255,255,0.85); border-radius: 22px;")
             grid = QGridLayout(card)
@@ -9423,9 +9449,21 @@ class MainWindow(QMainWindow):
             slot["buttons"][0][1].setChecked(True)
         row.addStretch(1)
 
+    def _is_super(self):
+        """Superadmin rights: the superadmin password was typed, or none is set."""
+        if not str((CONFIG.get("admin", {}) or {}).get("super_password", "") or ""):
+            return True
+        return getattr(self, "_admin_level", None) == "super"
+
+    def _setting_allowed(self, key):
+        return self._is_super() or self._st_section.get(key) not in SUPER_SECTIONS
+
     def _open_settings(self):
         if not hasattr(self, "SCREEN_SETTINGS"):
             self._build_settings_screen()
+        sup = self._is_super()
+        for section, card in self._st_cards.items():
+            card.setVisible(sup or section not in SUPER_SECTIONS)
         for key, (kind, w) in self._st_widgets.items():
             val = cfg_get(key, "")
             if kind in ("text", "int"):
@@ -9436,7 +9474,8 @@ class MainWindow(QMainWindow):
             elif kind == "background":
                 self._fill_background_choices(w, val)
         self.st_status.setText("")
-        first = next((w for kind, w in self._st_widgets.values() if kind in ("text", "int")), None)
+        first = next((w for key, (kind, w) in self._st_widgets.items()
+                      if kind in ("text", "int") and self._setting_allowed(key)), None)
         self.st_keyboard.target = first
         LOG.info("[ADMIN] settings opened")
         self.stack.setCurrentIndex(self.SCREEN_SETTINGS)
@@ -9445,6 +9484,8 @@ class MainWindow(QMainWindow):
         labels = {key: label for _, fields in SETTINGS_SPEC for key, label, _, _ in fields}
         values = {}
         for key, (kind, w) in self._st_widgets.items():
+            if not self._setting_allowed(key):
+                continue                        # hidden from staff: keep what is saved
             if kind == "text":
                 values[key] = w.text().strip()
             elif kind == "int":
@@ -9545,12 +9586,19 @@ class MainWindow(QMainWindow):
 
         info = getattr(self, "_update_info", None)
         upd_text = (f"Update Aplikasi ({info.get('version')} tersedia)" if info else "Update Aplikasi")
-        for text, fn, primary, enabled in (
-                ("\u2699  Buka Setting", open_settings, True, at_home),
-                ("Atur Produk", products, False, at_home),
-                ("Update Frame && Produk", sync_now, False, at_home),
-                (upd_text, app_update, bool(info), at_home),
-                ("Login Google Drive", gdrive_login, False, at_home),
+        sup = self._is_super()
+        who = QLabel("Superadmin" if sup else "Karyawan")
+        who.setAlignment(Qt.AlignCenter)
+        who.setStyleSheet(f"color: {COLORS['ink_soft']}; font-size: 18px; font-weight: 700; border: none;")
+        lay.addWidget(who)
+        buttons = [("\u2699  Buka Setting", open_settings, True, at_home)]
+        if sup:
+            buttons.append(("Atur Produk", products, False, at_home))
+        buttons += [("Update Frame && Produk", sync_now, False, at_home),
+                    (upd_text, app_update, bool(info), at_home)]
+        if sup:
+            buttons.append(("Login Google Drive", gdrive_login, False, at_home))
+        for text, fn, primary, enabled in tuple(buttons) + (
                 ("Keluar Aplikasi", quit_app, False, True),
                 ("Batal", close_overlay, False, True)):
             b = QPushButton(text)
@@ -9973,6 +10021,8 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
 
     def _open_products(self):
+        if not self._is_super():
+            return
         if not hasattr(self, "SCREEN_PRODUCTS"):
             self._build_products_screen()
         dirs = self._frame_dirs()
@@ -10179,6 +10229,8 @@ class MainWindow(QMainWindow):
     def _gdrive_login(self):
         """Menu Admin > Login Google Drive: open the browser sign-in now (on purpose,
         with nobody in a session) and save oauth_token.json."""
+        if not self._is_super():
+            return
         cfg = _load_gdrive_config()
         tok = Path(cfg.get("token_path", "oauth_token.json"))
         tok = tok if tok.is_absolute() else BASE_DIR / tok

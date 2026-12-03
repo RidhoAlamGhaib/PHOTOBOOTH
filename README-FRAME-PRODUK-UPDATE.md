@@ -8,6 +8,18 @@ Semua dari **Menu Admin** di mesin (tekan tombol ADMIN, masukkan password):
 | **Update Frame & Produk** | Ambil frame baru dari Drive + daftar produk pusat + cek versi aplikasi |
 | **Update Aplikasi** | Download versi baru, mesin tertutup sebentar lalu terbuka lagi |
 
+**Karyawan vs superadmin.** Isi "Password superadmin" di Setting → Mesin (hanya superadmin yang
+melihat bagian itu). Setelah itu:
+
+| | Karyawan (password admin) | Superadmin |
+|---|---|---|
+| Update Frame & Produk, Update Aplikasi, Keluar | Ya | Ya |
+| Setting: Sesi foto, Cetak, Tampilan | Ya | Ya |
+| Setting: Mesin & password, Pembayaran, Google Drive & soft file, Frame/API key | Tidak terlihat | Ya |
+| Atur Produk, Login Google Drive | Tidak terlihat | Ya |
+
+Password superadmin kosong = password admin bisa semua (seperti sebelumnya).
+
 Mesin juga cek sendiri tiap *N* menit (Setting → "Cek frame, produk & update tiap"), hanya
 saat di halaman awal. Update aplikasi **tidak pernah** dipasang otomatis: tombol "Update
 Aplikasi" jadi berwarna dan menulis "(versi … tersedia)".

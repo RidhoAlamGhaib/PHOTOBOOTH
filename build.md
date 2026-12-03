@@ -223,7 +223,9 @@ once with Menu Admin → Login Google Drive, then copy `oauth_token.json` + `cli
 every booth. Without a working login the Drive upload is skipped; photos are still printed and saved.
 
 Menu Admin: the ADMIN button on the home screen (or tap the top-left corner 3 times / `Esc`), then
-`admin.exit_password`. `F12` shows session stats.
+`admin.exit_password` (outlet staff: updates and the safe settings) or `admin.super_password`
+(everything: Login Google Drive, Atur Produk, payment / Drive / machine settings). With no
+`super_password` the admin password opens everything. `F12` shows session stats.
 
 ## 7. Troubleshooting
 
