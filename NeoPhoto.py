@@ -781,6 +781,9 @@ class BcaQrisClient:
                             or str(BCA_TERMINAL_ID).strip())
         self.mock = not (BCA_CLIENT_ID and BCA_CLIENT_SECRET and BCA_PRIVATE_KEY_PEM.strip()
                          and self.merchant_id and self.terminal_id)
+        if not self.mock and not str(BCA_PARTNER_ID).strip():
+            LOG.warning("[QRIS-BCA] BCA_PARTNER_ID kosong: Generate QR akan ditolak "
+                        "(Unknown client). Isi dengan Kode Grup / X-PARTNER-ID dari BCA.")
         LOG.info(f"[QRIS-BCA] {'MOCK (keys / merchant / terminal empty)' if self.mock else 'live'} "
                  f"{'production' if self.production else 'sandbox'} {self.base} "
                  f"merchant={self.merchant_id or '-'} terminal={self.terminal_id or '-'}")
@@ -828,7 +831,11 @@ class BcaQrisClient:
             raise QrisError(f"tidak bisa terhubung ke BCA ({e})") from e
         code = str(out.get("responseCode", ""))
         if not code.startswith("200"):
-            err = QrisError(f"BCA {code} {out.get('responseMessage', '')}".strip())
+            msg = f"BCA {code} {out.get('responseMessage', '')}".strip()
+            if "Unknown client" in msg and code[3:5] != "73":      # not the token call
+                msg += (f" (CHANNEL-ID {BCA_CHANNEL_ID} + X-PARTNER-ID "
+                        f"'{BCA_PARTNER_ID or 'KOSONG'}' tidak cocok dengan data BCA)")
+            err = QrisError(msg)
             err.bca_code = code
             raise err
         return out
