@@ -6978,6 +6978,36 @@ class MainWindow(QMainWindow):
         self._show_popup(self.capture_screen, "Belum bisa mulai",
                          f"{data}\nCoba tekan MULAI lagi, atau panggil karyawan kami ya, Kak.")
 
+    def _report_coupon_done(self, coupon):
+        """Tell the website how a coupon code was used (for the code-usage export):
+        machine, outlet, layout, frame picked, photos taken, sheets printed, folder."""
+        lay = getattr(self, "_pending_layout", None) or {}
+        overlay = getattr(self, "overlay_path", None)
+        frame = f"{Path(overlay).parent.name}/{Path(overlay).stem}" if overlay else ""
+        code = coupon.get("code")
+        payload = {
+            "code": code, "item_id": coupon.get("item_id"),
+            "machine": str(CONFIG.get("booth_name", "") or ""),
+            "outlet": str(CONFIG.get("outlet", "") or ""),
+            "layout": str(lay.get("name") or lay.get("id") or ""),
+            "frame": frame,
+            "photos": len(getattr(self, "_pending_all_shots", []) or []),
+            "prints": int(getattr(self, "_pending_copies", 1) or 1),
+            "folder_url": getattr(self, "_pending_folder_url", None) or "",
+        }
+
+        def _done(st, data, err):
+            if err or not (200 <= int(st or 0) < 300):
+                LOG.warning(f"[COUPON] {code}: usage report failed ({st}): {err or data}")
+            elif isinstance(data, dict) and data.get("saved") is False:
+                LOG.warning(f"[COUPON] {code}: usage not saved (website migration not run yet)")
+            else:
+                LOG.info(f"[COUPON] {code}: usage saved (frame {frame}, {payload['photos']} photo(s))")
+        try:
+            self.web_bridge.call("/booth/coupon/done", payload, _done)
+        except Exception as e:
+            LOG.warning(f"[COUPON] {code}: usage report failed: {e}")
+
     def _begin_shooting(self):
         self._ready_mode = False
         self._ready_tick.stop()
@@ -8964,6 +8994,8 @@ class MainWindow(QMainWindow):
                 queue_session_upload(self._session_db_record("done"))
             except Exception as e:
                 LOG.error(f"[DB] session record failed: {e}")
+        else:
+            self._report_coupon_done(self._pending_coupon)
         self._customer = {}
         self._coupon = None
 

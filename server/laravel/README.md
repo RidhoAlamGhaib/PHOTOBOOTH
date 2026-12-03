@@ -8,7 +8,19 @@ The booth app opens `/booth/bridge` in a hidden browser, so the hosting's anti-b
 - `POST /booth/coupon`  `{"code": "..."}`: coupon mode, finds `order_items.code` whose order is `paid`
   and returns `print_type` (printType) and `print_count` (printCount). Read-only.
 - `POST /booth/coupon/use` `{"code", "item_id", "machine", "outlet"}`: customer pressed MULAI FOTO,
-  sets `order_items.used_at` (+ `used_machine`). Without that column it just answers ok.
+  sets `order_items.used_at`, `used_machine`, `used_outlet`. Without those columns it just answers ok.
+- `POST /booth/coupon/done` `{"code", "item_id", "machine", "outlet", "layout", "frame", "photos",
+  "prints", "folder_url"}`: end of a coupon session, fills `used_layout`, `used_frame`
+  (`folder/file` of the frame PNG), `used_photos`, `used_prints`, `used_done_at`, `used_folder_url`.
+
+BigRoom 4 / 6 Photos (product 11 / 12) print 2 sheets at least: `services.booth.default_prints`.
+
+### Code usage export (analysis)
+
+`GET /dashboard/export-code-usage?period=daily|weekly|monthly|all&outlet=Soho` (admin, superadmin,
+marketing): CSV for Excel, one row per code used: Dipakai, Kode, Order, Produk, Lembar (pesanan),
+Outlet, Mesin, Layout, Frame dipilih, Foto diambil, Lembar dicetak, Selesai, Folder soft file.
+Columns: `php artisan migrate`, or `server/booth-api/migration_005_coupon_usage.sql` by hand.
 
 All use the page's CSRF token plus the `X-Api-Key` header.
 
@@ -18,7 +30,9 @@ All use the page's CSRF token plus the `X-Api-Key` header.
 |---|---|
 | `resources/views/booth/bridge.blade.php` | `resources/views/booth/bridge.blade.php` |
 | `app/Http/Controllers/BoothController.php` | `app/Http/Controllers/BoothController.php` |
-| `routes/booth.php` | paste its 5 `Route::` lines (+ the `use` line) into `routes/web.php` |
+| `app/Http/Controllers/BoothUsageController.php` | `app/Http/Controllers/BoothUsageController.php` |
+| `database/migrations/*_add_booth_usage_columns_*.php` | `database/migrations/` |
+| `routes/booth.php` | paste its `Route::` lines (+ the `use` lines) into `routes/web.php` |
 
 ## Settings
 

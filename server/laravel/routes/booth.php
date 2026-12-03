@@ -8,6 +8,15 @@ Route::post('/booth/session', [BoothController::class, 'session'])->middleware('
 Route::post('/booth/promo', [BoothController::class, 'promo'])->middleware('throttle:60,1,booth-promo');
 Route::post('/booth/coupon', [BoothController::class, 'coupon'])->middleware('throttle:60,1,booth-coupon');
 Route::post('/booth/coupon/use', [BoothController::class, 'couponUse'])->middleware('throttle:60,1,booth-coupon-use');
+Route::post('/booth/coupon/done', [BoothController::class, 'couponDone'])->middleware('throttle:60,1,booth-coupon-done');
+
+// Dashboard: CSV of coupon code usage (outlet, machine, frame, photos per code).
+use App\Http\Controllers\BoothUsageController;
+use App\Http\Middleware\EnsureDashboardAccess;
+
+Route::get('/dashboard/export-code-usage', [BoothUsageController::class, 'export'])
+    ->name('booth-usage.export')
+    ->middleware(['auth', EnsureDashboardAccess::class]);
 
 // Remote HP: the guest shoots from their phone (BoothRemoteController).
 // throttle:N,1,name = own counter per route (without a name every throttled route
