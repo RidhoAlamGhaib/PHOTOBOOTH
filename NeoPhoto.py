@@ -336,6 +336,15 @@ _FALLBACK_DEFAULTS = {
         "remote_countdown": 5,
         "remote_idle_minutes": 15,
     },
+    # Time limits per session (minutes, 0 = no limit). photo_minutes runs from MULAI FOTO:
+    # when it ends no new pose starts (missing poses are shot quickly, without review).
+    # frame_minutes covers picking photos + the frame screen: when it ends the session
+    # goes on to print with what is chosen (unpaid bonus photos / extra prints dropped).
+    # The clock stops while a QRIS payment is on screen.
+    "session_timer": {
+        "photo_minutes": 5,
+        "frame_minutes": 3,
+    },
     # Face stickers (stickers/ folder): picked on the live view, kept per photo;
     # on the frame screen guests add extra stickers anywhere on the print.
     # video = also on the behind-the-scene / moving-picture videos; soft_file =
@@ -545,6 +554,8 @@ SETTINGS_SPEC = [
         ("pricing.extra_print_price", "Harga cetak tambahan (Rp)", "int", None),
     ]),
     ("Sesi foto", [
+        ("session_timer.photo_minutes", "Batas waktu sesi foto (menit, 0 = tanpa batas)", "int", None),
+        ("session_timer.frame_minutes", "Batas waktu pilih foto & frame (menit, 0 = tanpa batas)", "int", None),
         ("countdown_seconds", "Hitung mundur (detik)", "int", None),
         ("camera_warmup_seconds", "Persiapan kamera (detik)", "int", None),
         ("capture.mode", "Mode foto", "choice",
@@ -964,6 +975,15 @@ class BcaQrisClient:
 
 def _payment_cfg():
     return CONFIG.get("payment", {}) or {}
+
+
+def _session_limit(key):
+    """Seconds allowed for a session phase (config "session_timer", minutes); 0 = none."""
+    try:
+        v = float((CONFIG.get("session_timer", {}) or {}).get(key, 0) or 0)
+    except (TypeError, ValueError):
+        v = 0
+    return int(v * 60) if v > 0 else 0
 
 
 def coupon_mode():
@@ -3428,6 +3448,15 @@ class MainWindow(QMainWindow):
         # connection instead of one long-lived handle that goes stale.
         self.camera = None
         QTimer.singleShot(0, self._fit_capture_layout)
+        # Session time limits (photo part, pick + frame part).
+        self._phase = None
+        self._phase_left = 0
+        self._phase_paused = False
+        self._photo_time_up = False
+        self._phase_labels = {}
+        self._phase_timer = QTimer(self)
+        self._phase_timer.setInterval(1000)
+        self._phase_timer.timeout.connect(self._phase_tick)
         # Storage cleanup: shortly after start-up, then once a day.
         self._cleanup_timer = QTimer(self)
         self._cleanup_timer.setInterval(24 * 3600 * 1000)
@@ -7031,6 +7060,8 @@ class MainWindow(QMainWindow):
             LOG.warning(f"[COUPON] {code}: usage report failed: {e}")
 
     def _begin_shooting(self):
+        self._photo_time_up = False
+        self._start_phase("photo")
         self._ready_mode = False
         self._ready_tick.stop()
         self.ready_panel.hide()
@@ -7111,6 +7142,9 @@ class MainWindow(QMainWindow):
         self.progress_text.setText(txt)
 
     def _start_capture_cycle(self):
+        if self._photo_time_up and len(self.captured_frames) >= self.shots_per_session:
+            self._finish_shooting()
+            return
         self.is_reviewing = False
         self._canon_waiting = False
         self.review_widget.hide()
@@ -7137,6 +7171,11 @@ class MainWindow(QMainWindow):
                 cd = 5
             self.current_count = max(1, cd)
             self.ready_banner.setText(f"Foto {self.current_step} dari {self.total_shots} \u00b7 ganti gaya!")
+        if self._photo_time_up:
+            # Time is up but the frame still needs photos: quick, no review.
+            self.current_count = min(self.current_count, 3)
+            self.ready_banner.setText(f"Waktu hampir habis \u00b7 foto {self.current_step} "
+                                      f"dari {self.shots_per_session}")
         self._run_countdown()
 
     def _run_countdown(self):
@@ -7240,7 +7279,7 @@ class MainWindow(QMainWindow):
         self._show_review_pixmap()
         if self._remote:
             self._remote_queue_photo(frame, len(self.captured_frames) + 1)
-        if _continuous() or self._remote:
+        if _continuous() or self._remote or self._photo_time_up:
             # No review: show the photo a moment, then straight to the next pose.
             try:
                 secs = float((CONFIG.get("capture", {}) or {}).get("continuous_preview", 1.5))
@@ -7543,6 +7582,18 @@ class MainWindow(QMainWindow):
             self._pending_moving_clip = None
             self.current_frame_data = None
             self._update_captured_previews()
+        if self._photo_time_up:
+            if len(self.captured_frames) >= self.shots_per_session:
+                self._finish_shooting()
+                return
+            self.current_step = len(self.captured_frames) + 1
+            self.retakes_used = 0
+            self._update_progress_dots()
+            if self._remote:
+                self._remote["waiting"] = False
+                self.ready_panel.hide()
+            self._start_capture_cycle()
+            return
         if self._remote and not self._remote.get("done"):
             if len(self.captured_frames) >= self.total_shots:
                 self._finish_shooting()
@@ -7562,6 +7613,8 @@ class MainWindow(QMainWindow):
 
     def _finish_shooting(self):
         """Last photo taken: on to the pick screen (or straight to the frames)."""
+        self._photo_time_up = False
+        self._start_phase("frame")
         if self._remote:
             self._remote["done"] = True
             self._remote["waiting"] = False
@@ -7597,6 +7650,138 @@ class MainWindow(QMainWindow):
             labels.append(f"#{step}{tag}")
         self.all_shots, self.all_clips = shots, clips
         self.shot_labels, self.kept_shot_idx = labels, kept
+
+    # ---- Session time limits ------------------------------------------------
+    def _start_phase(self, phase):
+        secs = _session_limit("photo_minutes" if phase == "photo" else "frame_minutes")
+        self._phase_timer.stop()
+        self._phase_paused = False
+        for lbl in self._phase_labels.values():
+            lbl.hide()
+        if secs <= 0:
+            self._phase = None
+            return
+        self._phase = phase
+        self._phase_left = secs
+        LOG.info(f"[TIMER] {phase}: {secs // 60}:{secs % 60:02d}")
+        self._phase_timer.start()
+        QTimer.singleShot(0, self._show_phase_left)
+
+    def _stop_phase(self):
+        self._phase = None
+        self._phase_timer.stop()
+        for lbl in self._phase_labels.values():
+            lbl.hide()
+
+    def _phase_screen(self):
+        """The screen the running phase shows its clock on, or None (paused / left)."""
+        idx = self.stack.currentIndex()
+        if self._phase == "photo":
+            return self.capture_screen if idx == self.SCREEN_CAPTURE else None
+        if self._phase == "frame":
+            if idx == getattr(self, "SCREEN_PICK", -1):
+                return self.pick_screen
+            if idx == self.SCREEN_FRAMES:
+                return self.frames_screen
+        return None
+
+    def _show_phase_left(self):
+        screen = self._phase_screen()
+        for key, lbl in self._phase_labels.items():
+            if screen is None or key != id(screen):
+                lbl.hide()
+        if screen is None or self._phase is None:
+            return
+        lbl = self._phase_labels.get(id(screen))
+        if lbl is None:
+            lbl = QLabel(screen)
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            self._phase_labels[id(screen)] = lbl
+        m, s_ = divmod(max(0, self._phase_left), 60)
+        what = "Sisa waktu foto" if self._phase == "photo" else "Sisa waktu"
+        low = self._phase_left <= 30
+        lbl.setText(f"\u23F1  {what}  {m}:{s_:02d}")
+        lbl.setStyleSheet(
+            f"background: {COLORS['danger'] if low else 'rgba(255,255,255,0.92)'}; "
+            f"color: {'white' if low else COLORS['ink']}; border-radius: 22px; "
+            f"font-size: 22px; font-weight: 800; padding: 6px 20px;")
+        lbl.adjustSize()
+        if screen is self.capture_screen:          # top bar, right of REC; stickers sit below
+            lbl.move(max(0, screen.width() - lbl.width() - 28), 18)
+        else:                                      # top left: the right side has the buttons
+            lbl.move(28, 24)
+        lbl.show()
+        lbl.raise_()
+
+    def _phase_tick(self):
+        if self._phase is None:
+            self._phase_timer.stop()
+            return
+        idx = self.stack.currentIndex()
+        if self._phase == "frame" and idx == getattr(self, "SCREEN_PAYMENT", -1):
+            self._phase_paused = True             # paying bonus photos / extra prints
+            self._show_phase_left()
+            return
+        if self._phase_screen() is None:
+            if self._phase == "photo" or idx not in (getattr(self, "SCREEN_PICK", -1), self.SCREEN_FRAMES):
+                self._stop_phase()                # session left this part (home, print, ...)
+            return
+        if self._phase_paused:
+            self._phase_paused = False
+            self._phase_left = max(self._phase_left, 30)
+        self._phase_left -= 1
+        self._show_phase_left()
+        if self._phase_left <= 0:
+            self._phase_timer.stop()
+            self._phase_expired()
+
+    def _phase_expired(self):
+        if self._phase == "photo":
+            self._photo_time_up = True
+            n, need = len(self.captured_frames), self.shots_per_session
+            LOG.info(f"[TIMER] photo time up: {n} photo(s), frame needs {need}")
+            for lbl in self._phase_labels.values():
+                lbl.hide()
+            r = self._remote
+            if r and r.get("waiting"):
+                if n >= need:
+                    self._finish_shooting()
+                else:
+                    r["waiting"] = False
+                    self.ready_panel.hide()
+                    self._start_capture_cycle()
+            elif self.is_reviewing and self.review_widget.isVisible():
+                self._next_photo()                # keep the photo on screen, then finish
+            # Countdown / capture running: _next_photo / _start_capture_cycle end it.
+            return
+        idx = self.stack.currentIndex()
+        if idx == getattr(self, "SCREEN_PICK", -1):
+            need = self.shots_per_session
+            order = list(getattr(self, "_pick_order", []) or [])
+            for i in list(getattr(self, "kept_shot_idx", []) or []) + list(range(len(self.all_shots))):
+                if len(order) >= need:
+                    break
+                if i not in order:
+                    order.append(i)
+            self._pick_order = order[:need]       # no paid bonus photos when time is up
+            LOG.info(f"[TIMER] pick time up: kept {[i + 1 for i in self._pick_order]}")
+            self._confirm_pick_now()
+            self._phase_left = 30                 # a moment for the frame screen
+            self._phase_timer.start()
+            QTimer.singleShot(0, self._show_phase_left)
+            return
+        if idx == self.SCREEN_FRAMES:
+            close = getattr(self, "_adjust_close", None)
+            if close:
+                close()
+            if self._charges_on() and not self._extras_cleared and getattr(self, "extra_prints", 0):
+                LOG.info(f"[TIMER] frame time up: {self.extra_prints} unpaid extra print(s) dropped")
+                self.extra_prints = 0
+            LOG.info(f"[TIMER] frame time up: printing with "
+                     f"{Path(self.overlay_path).name if getattr(self, 'overlay_path', None) else 'no frame'}")
+            self._stop_phase()
+            self._goto_print()
 
     def _goto_frame_picker(self):
         self.current_filter = "none"
@@ -8605,11 +8790,13 @@ class MainWindow(QMainWindow):
                     LOG.info(f"[FRAME] photo {pose_idx + 1} placed: zoom {view.adj[0]:.2f} "
                              f"centre {view.adj[1]:.2f},{view.adj[2]:.2f}")
                     dim.deleteLater()
+                    self._adjust_close = None
                     self._fp_thumb_cache = {k: v for k, v in self._fp_thumb_cache.items()
                                             if k[0] != key}
                     self._populate_fp_slots()
                     self._render_fp_preview()
                 b.clicked.connect(done)
+                self._adjust_close = done          # the frame timer closes it, keeping the change
             x += w + 16
         dim.show()
         dim.raise_()
@@ -8666,6 +8853,7 @@ class MainWindow(QMainWindow):
           7. Show Done screen
           8. Background: gen BTS + LIVE videos → upload photo + videos
         """
+        self._stop_phase()
         try:
             self.temp_canvas = self._build_final_canvas()
             # Saved / uploaded copy without stickers when the admin says so.
@@ -9132,6 +9320,9 @@ class MainWindow(QMainWindow):
 
     def _reset_to_home(self):
         self._admin_level = None            # admin rights end with the settings / editor screen
+        if hasattr(self, "_phase_timer"):
+            self._stop_phase()
+            self._photo_time_up = False
         self._remote_close()
         self._customer = {}
         self._promo = None
