@@ -43,6 +43,16 @@ STEPS = {
         "Ikuti hitungan mundur, ganti gaya tiap foto",
         "Belum pas? Tekan Retry sebelum Next",
     ]),
+    "foto_remote": ("Foto pakai HP kamu", [
+        "Scan QR di layar pakai kamera HP",
+        "Masuk ke ruangan, tekan FOTO di HP",
+        "Sudah cukup? Tekan SELESAI",
+    ]),
+    "foto_cont": ("Foto beruntun", [
+        "Pilih stiker kalau mau, lalu tekan MULAI FOTO",
+        "Masuk ke ruangan: foto jalan sendiri",
+        "Ganti gaya tiap foto, pilih yang terbaik nanti",
+    ]),
     "pilih": ("Pilih foto favorit", [
         "Ketuk foto sesuai urutan masuk frame",
         "Salah pilih? Tekan Ulang Pilih, lalu Lanjut",
@@ -65,7 +75,7 @@ SEQUENCE = {
     "coupon": ["kode", "foto", "frame", "selesai"],
 }
 # A screen's step that the full guide shows under another card.
-PART_OF = {"data": "bayar", "pilih": "frame"}
+PART_OF = {"data": "bayar", "pilih": "frame", "foto_remote": "foto", "foto_cont": "foto"}
 
 # Fixed module pattern for the little QR pictures (not a real code).
 _QR_BITS = [
@@ -305,7 +315,37 @@ def _selesai():
     return _svg(body)
 
 
-_DRAW = {"paket": _paket, "data": _data, "bayar": _bayar, "kode": _kode, "foto": _foto,
+def _phone(x, y, w, h, rot=0):
+    """Phone body + screen; returns (svg, screen x, y, w, h) without rotation applied."""
+    g = f'<g transform="rotate({rot} {x + w/2} {y + h/2})">'
+    g += f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{w*0.16:.0f}" fill="{INK}"/>'
+    sx, sy, sw, sh = x + w * 0.07, y + h * 0.075, w * 0.86, h * 0.85
+    g += f'<rect x="{sx:.1f}" y="{sy:.1f}" width="{sw:.1f}" height="{sh:.1f}" rx="{w*0.08:.0f}" fill="{CARD}"/>'
+    return g, sx, sy, sw, sh
+
+
+def _foto_remote():
+    body = _blob()
+    # The booth screen with its QR.
+    body += f'<rect x="232" y="70" width="190" height="150" rx="10" fill="{INK}"/>'
+    body += f'<rect x="244" y="82" width="166" height="126" rx="4" fill="#F3EFEA"/>'
+    body += f'<rect x="300" y="220" width="54" height="34" fill="{INK}"/><rect x="280" y="252" width="94" height="10" rx="5" fill="{INK}"/>'
+    body += _qr(290, 98, 74)
+    # Connection.
+    body += (f'<path d="M178 186 C210 200 230 196 262 178" fill="none" stroke="{TERRA}" stroke-width="3" '
+             f'stroke-dasharray="6 7" stroke-linecap="round"/>')
+    # The guest's phone with the shutter button.
+    g, sx, sy, sw, sh = _phone(92, 92, 104, 200, -8)
+    body += g
+    body += f'<rect x="{sx+14:.0f}" y="{sy+18:.0f}" width="{sw-28:.0f}" height="{sh*0.48:.0f}" rx="4" fill="{SAGE}"/>'
+    cx, cy = sx + sw / 2, sy + sh * 0.76
+    body += f'<circle cx="{cx:.0f}" cy="{cy:.0f}" r="22" fill="none" stroke="{TERRA}" stroke-width="5"/>'
+    body += f'<circle cx="{cx:.0f}" cy="{cy:.0f}" r="14" fill="{TERRA}"/>'
+    body += '</g>'
+    return _svg(body)
+
+
+_DRAW = {"foto_remote": _foto_remote, "foto_cont": _foto, "paket": _paket, "data": _data, "bayar": _bayar, "kode": _kode, "foto": _foto,
          "pilih": _pilih, "frame": _frame, "selesai": _selesai}
 
 
@@ -325,7 +365,7 @@ def step_text(key, photo_min=0, frame_min=0):
     """(title, lines) for a step, with the session time limits mentioned when set."""
     title, lines = STEPS.get(key, (key, []))
     lines = list(lines)
-    if key == "foto" and photo_min:
+    if key in ("foto", "foto_remote", "foto_cont") and photo_min:
         lines.append(f"Waktu foto {photo_min:g} menit, jam ada di pojok layar")
     if key in ("pilih", "frame") and frame_min:
         lines.append(f"Waktu pilih foto dan frame {frame_min:g} menit")
@@ -343,6 +383,22 @@ TIPS = {
         ("start", "Tekan MULAI FOTO", "Lalu masuk ke ruangan"),
         ("countdown", "Hitung mundur", "Ganti gaya tiap foto"),
         ("retry", "Belum pas? Retry", "Sebelum tekan Next"),
+    ]),
+    # Remote HP (capture.remote): the guest shoots from their own phone.
+    # {cd} countdown after FOTO, {min} photos the frame needs, {max} most photos.
+    "ready_remote": ("Foto pakai HP kamu", True, [
+        ("scanqr", "Scan QR di layar", "Pakai kamera HP"),
+        ("room", "Masuk ke ruangan", "Bawa HP kamu"),
+        ("phoneshutter", "Tekan FOTO di HP", "Hitung mundur {cd} detik"),
+        ("phonedone", "Sudah cukup?", "Tekan SELESAI, min. {min} foto"),
+    ]),
+    # Foto beruntun (capture.mode continuous): every pose back to back, no review.
+    # {total} photos, {cd} countdown between them.
+    "ready_cont": ("Foto beruntun", True, [
+        ("sticker", "Pilih stiker", "Opsional, di sebelah kanan"),
+        ("start", "Tekan MULAI FOTO", "Lalu masuk ke ruangan"),
+        ("burst", "{total} foto otomatis", "Tiap {cd} detik, tanpa tombol"),
+        ("poses", "Ganti gaya tiap foto", "Pilih yang terbaik nanti"),
     ]),
     "pick": ("Pilih foto favorit", True, [
         ("tapnum", "Ketuk foto", "Urutan ketuk = urutan di frame"),
@@ -525,7 +581,73 @@ def _icon_chooseframe():
     return _tsvg(b)
 
 
-_ICONS = {"sticker": _icon_sticker, "start": _icon_start, "countdown": _icon_countdown,
+def _icon_scanqr():
+    g, sx, sy, sw, sh = _phone(86, 22, 68, 136, -6)
+    b = g
+    b += _qr(sx + 13, sy + 34, sw - 26)
+    for (x, y, dx, dy) in ((sx + 7, sy + 28, 1, 1), (sx + sw - 7, sy + 28, -1, 1),
+                           (sx + 7, sy + sw + 14, 1, -1), (sx + sw - 7, sy + sw + 14, -1, -1)):
+        b += (f'<path d="M{x:.0f} {y + 10*dy:.0f} V{y:.0f} H{x + 10*dx:.0f}" fill="none" stroke="{TERRA}" '
+              f'stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>')
+    b += '</g>'
+    return _tsvg(b)
+
+
+def _icon_room():
+    # A booth seen from the front: curtain half open, the way in.
+    b = f'<rect x="62" y="40" width="116" height="112" fill="#F3EFEA" {HAIR}/>'
+    b += f'<rect x="56" y="30" width="128" height="14" rx="3" fill="{INK}"/>'
+    b += f'<path d="M62 44 H112 C104 80 104 118 112 152 H62 Z" fill="{TERRA}"/>'
+    for x in (74, 88, 100):
+        b += f'<path d="M{x} 46 C{x-4} 90 {x-4} 120 {x} 150" fill="none" stroke="{TERRA_DK}" stroke-width="2"/>'
+    b += (f'<path d="M196 104 H146 m12 -12 l-12 12 l12 12" fill="none" stroke="{INK}" stroke-width="4" '
+          f'stroke-linecap="round" stroke-linejoin="round"/>')
+    return _tsvg(b)
+
+
+def _icon_phoneshutter():
+    g, sx, sy, sw, sh = _phone(86, 22, 68, 136, 0)
+    b = g
+    b += f'<rect x="{sx+8:.0f}" y="{sy+10:.0f}" width="{sw-16:.0f}" height="{sh*0.5:.0f}" rx="3" fill="{SAGE}"/>'
+    cx, cy = sx + sw / 2, sy + sh * 0.76
+    b += f'<circle cx="{cx:.0f}" cy="{cy:.0f}" r="15" fill="none" stroke="{TERRA}" stroke-width="4"/>'
+    b += f'<circle cx="{cx:.0f}" cy="{cy:.0f}" r="9" fill="{TERRA}"/>'
+    b += '</g>'
+    b += _tap(cx + 30, cy + 14)
+    return _tsvg(b)
+
+
+def _icon_phonedone():
+    g, sx, sy, sw, sh = _phone(86, 22, 68, 136, 0)
+    b = g
+    b += f'<rect x="{sx+8:.0f}" y="{sy+10:.0f}" width="{sw-16:.0f}" height="{sh*0.42:.0f}" rx="3" fill="{TAUPE}"/>'
+    b += f'<circle cx="{sx + sw/2:.0f}" cy="{sy + sh*0.6:.0f}" r="9" fill="{TERRA}" opacity="0.45"/>'
+    by = sy + sh * 0.74
+    b += f'<rect x="{sx+7:.0f}" y="{by:.0f}" width="{sw-14:.0f}" height="20" rx="10" fill="{SAGE_DK}"/>'
+    b += (f'<path d="M{sx + sw/2 - 7:.0f} {by + 10:.0f} l5 5 l9 -10" fill="none" stroke="{CARD}" stroke-width="3" '
+          f'stroke-linecap="round" stroke-linejoin="round"/>')
+    b += '</g>'
+    b += _tap(sx + sw / 2 + 34, by + 22)
+    return _tsvg(b)
+
+
+def _icon_burst():
+    # Photos coming one after another, with the pause between them.
+    b = ""
+    for i, (tone, rot) in enumerate(((TERRA, -4), (SAGE, 2), (BUTTER, -2))):
+        x = 40 + i * 58
+        b += (f'<g transform="rotate({rot} {x+22} 96)"><rect x="{x}" y="66" width="44" height="58" rx="3" '
+              f'fill="{CARD}" {HAIR}/><rect x="{x+5}" y="71" width="34" height="36" fill="{tone}"/></g>')
+    for x in (88, 146):
+        b += (f'<path d="M{x} 96 h8 m-4 -4 l4 4 l-4 4" fill="none" stroke="{INK}" stroke-width="2.4" '
+              f'stroke-linecap="round" stroke-linejoin="round"/>')
+    b += f'<circle cx="212" cy="44" r="16" fill="none" stroke="#E4DDD3" stroke-width="5"/>'
+    b += f'<path d="M212 28 A16 16 0 1 1 196 44" fill="none" stroke="{TERRA}" stroke-width="5" stroke-linecap="round"/>'
+    return _tsvg(b)
+
+
+_ICONS = {"scanqr": _icon_scanqr, "room": _icon_room, "phoneshutter": _icon_phoneshutter,
+          "phonedone": _icon_phonedone, "burst": _icon_burst, "sticker": _icon_sticker, "start": _icon_start, "countdown": _icon_countdown,
           "retry": _icon_retry, "poses": _icon_poses, "tapnum": _icon_tapnum, "reset": _icon_reset,
           "next": _icon_next, "swap": _icon_swap, "zoom": _icon_zoom, "addsticker": _icon_addsticker,
           "chooseframe": _icon_chooseframe}

@@ -103,11 +103,16 @@ hitung mundur "Mulai otomatis" berhenti. Matikan di Setting → Tampilan → "Pa
 bingung: sebelum foto (setelah bayar / masukkan kode), pilih foto favorit, dan edit (tukar posisi,
 zoom & geser, stiker, pilih frame). Tombolnya baru bisa ditekan setelah 5 detik ("Baca dulu · 5").
 Atur di Setting → Tampilan: "Panduan muncul sendiri" dan "Waktu baca panduan" (detik).
+Panduan sebelum foto mengikuti mode mesin: **Remote HP** (scan QR, masuk ruangan, tekan FOTO di HP,
+SELESAI) dan **Foto beruntun** (MULAI FOTO, foto jalan sendiri tiap N detik, pilih yang terbaik).
+Angkanya (hitung mundur, minimal/maksimal foto) diambil dari Setting → Sesi foto.
 
 Gambar panduan bisa diganti tanpa build ulang: taruh `guide\<nama>.png` (atau `.svg`, rasio 4:3)
-di folder aplikasi. Nama: `paket`, `data`, `bayar`, `kode`, `foto`, `pilih`, `frame`, `selesai`.
+di folder aplikasi. Nama: `paket`, `data`, `bayar`, `kode`, `foto`, `foto_remote`, `foto_cont`, `pilih`,
+`frame`, `selesai`.
 Gambar ubin panduan singkat: `guide\tip_<nama>.png`, nama: `sticker`, `start`, `countdown`, `retry`,
-`poses`, `tapnum`, `reset`, `next`, `swap`, `zoom`, `addsticker`, `chooseframe`.
+`poses`, `tapnum`, `reset`, `next`, `swap`, `zoom`, `addsticker`, `chooseframe`, `scanqr`, `room`,
+`phoneshutter`, `phonedone`, `burst`.
 
 ## Log
 

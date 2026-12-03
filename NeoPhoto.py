@@ -7980,6 +7980,46 @@ class MainWindow(QMainWindow):
         elif key:
             self._show_guide(key)
 
+    def _capture_variant(self):
+        """"remote" (Remote HP), "cont" (foto beruntun) or "" (normal), for the guide."""
+        if self.stack.currentIndex() == self.SCREEN_HOME:
+            remote = _remote_wanted() and self.web_bridge is not None
+        else:
+            remote = bool(getattr(self, "_remote_planned", False))
+        if remote:
+            return "remote"
+        return "cont" if _continuous() else ""
+
+    def _guide_values(self, variant=""):
+        """Numbers the guide texts show: {cd} {first} {min} {max} {total}."""
+        cap = CONFIG.get("capture", {}) or {}
+        try:
+            first = max(1, int(CONFIG.get("countdown_seconds", 3) or 3))
+        except (TypeError, ValueError):
+            first = 3
+        if variant == "remote":
+            cd = _cap_int("remote_countdown", 5, 1, 30)
+            most = _cap_int("remote_max_photos", 20, 1, 60)
+        else:
+            try:
+                cd = max(1, int(cap.get("continuous_countdown", 5) or 5))
+            except (TypeError, ValueError):
+                cd = 5
+            most = self.total_shots
+        if self.stack.currentIndex() == self.SCREEN_HOME and variant != "remote":
+            poses = int((self.current_layout or {}).get("poses", self.shots_per_session) or 4)
+            total = min(MAX_SLOTS, poses + max(0, int(CONFIG.get("extra_shots", 0) or 0)))
+        else:
+            poses, total = self.shots_per_session, self.total_shots
+        return {"cd": cd, "first": first, "min": poses, "max": max(most, poses), "total": total}
+
+    def _guide_step_key(self, key):
+        """The step card of the photo step follows the capture mode."""
+        if key == "foto":
+            v = self._capture_variant()
+            return f"foto_{v}" if v else key
+        return key
+
     def _auto_tips(self, name):
         """Open the tips for this step by themselves, once per session."""
         g = CONFIG.get("guide", {}) or {}
@@ -8028,19 +8068,24 @@ class MainWindow(QMainWindow):
         """Action tiles for one step (guide.TIPS): a picture each, the words right under it.
         wait > 0: the button counts down, and only then closes the card."""
         self._close_guide()
+        variant = self._capture_variant() if name == "ready" else ""
+        if variant:
+            name = f"ready_{variant}"
         title, numbered, tiles = guide.TIPS[name]
-        tiles = list(tiles)
-        if name == "ready":
-            if getattr(self, "_remote_planned", False):
-                tiles[1] = ("start", "Scan QR di layar", "Lalu tekan FOTO di HP")
-                tiles[3] = ("next", "Sudah cukup?", "Tekan SELESAI")
-            elif _continuous():
-                tiles[3] = ("poses", "Foto beruntun", "Pilih yang terbaik nanti")
-        elif name == "pick":
+        vals = self._guide_values(variant)
+        tiles = [(icon, label.format(**vals), line.format(**vals)) for icon, label, line in tiles]
+        if name == "pick":
             tiles[2] = ("next", "Tekan Lanjut", f"Setelah {self.shots_per_session} foto dipilih")
         photo_min, frame_min = self._guide_limits()
-        if name == "ready":
-            note = f"Waktu foto {photo_min:g} menit. Jam ada di pojok kanan atas." if photo_min else ""
+        if name.startswith("ready"):
+            parts = []
+            if variant == "remote":
+                parts.append(f"Bisa sampai {vals['max']} foto.")
+            elif variant == "cont":
+                parts.append(f"Foto pertama setelah {vals['first']} detik, lalu tiap {vals['cd']} detik.")
+            if photo_min:
+                parts.append(f"Waktu foto {photo_min:g} menit, jam di pojok kanan atas.")
+            note = " ".join(parts)
         else:
             note = f"Waktu pilih foto & frame {frame_min:g} menit." if frame_min else ""
             if name == "edit":
@@ -8244,6 +8289,7 @@ class MainWindow(QMainWindow):
             return b
 
         if key:
+            key = self._guide_step_key(key)
             title, lines = guide.step_text(key, photo_min, frame_min)
             step = guide.PART_OF.get(key, key)
             n = seq.index(step) + 1 if step in seq else None
@@ -8308,6 +8354,7 @@ class MainWindow(QMainWindow):
             cw = int((bw - 112 - 20 * (len(seq) - 1)) / len(seq))
             ph = int((cw - 32) * 0.75)
             for i, k in enumerate(seq, 1):
+                k = self._guide_step_key(k)
                 ttl, lns = guide.step_text(k, photo_min, frame_min)
                 card = QWidget()
                 card.setAttribute(Qt.WA_StyledBackground, True)
