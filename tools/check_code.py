@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ["NeoPhoto.py", "remote_sync.py", "stickers.py", "beauty.py", "fotobareng.py", "looks.py",
-         "effects.py", "dnp_status.py", "web_bridge.py", "canon_edsdk.py"]
+         "effects.py", "dnp_status.py", "web_bridge.py", "canon_edsdk.py", "guide.py"]
 
 
 def main():

@@ -93,6 +93,15 @@ disentuh. File lain (model, sticker, foto bareng) tetap dikirim manual kalau ber
 Exe berisi kunci pembayaran, jadi **jangan** taruh zip update di folder publik, GitHub, atau
 grup chat. Tool ini selalu upload ke folder Drive aplikasi yang privat.
 
+## Panduan customer
+
+Halaman awal punya tombol **Cara foto** (semua langkah), dan tiap layar punya tombol
+**? Cara pakai** di pojok bawah (kartu langkah itu saja). Selama panduan terbuka, jam sesi dan
+hitung mundur "Mulai otomatis" berhenti. Matikan di Setting → Tampilan → "Panduan customer".
+
+Gambar panduan bisa diganti tanpa build ulang: taruh `guide\<nama>.png` (atau `.svg`, rasio 4:3)
+di folder aplikasi. Nama: `paket`, `data`, `bayar`, `kode`, `foto`, `pilih`, `frame`, `selesai`.
+
 ## Log
 
 | Log | Arti |

@@ -35,6 +35,7 @@ import stickers
 import beauty
 import fotobareng
 import remote_sync
+import guide
 from looks import LOOK_IDS, LOOK_LABELS, apply_look
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton,
@@ -47,7 +48,7 @@ from PyQt5.QtCore import (
     Qt, QTimer, QThread, pyqtSignal, QSize, QUrl, QByteArray, QPointF, QRectF, QEvent,
     QRegExp
 )
-from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QPainter, QColor,
+from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, QColor,
                          QLinearGradient, QRadialGradient, QBrush, QFontDatabase,
                          QRegExpValidator, QPen)
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
@@ -417,6 +418,10 @@ _FALLBACK_DEFAULTS = {
         "local_days":             30,    # captures/ on the booth PC
         "logs_days":              60,    # logs/
     },
+    # Customer quick guide: "Cara foto" on the home screen and "? Cara pakai" on each step.
+    "guide": {
+        "enabled": True,
+    },
     "ui": {
         "studio_name":      "NEO PHOTO STUDIO",
         "app_title":        "Photobooth Ceria",
@@ -596,6 +601,7 @@ SETTINGS_SPEC = [
         ("remote.sync_minutes", "Cek frame, produk & update tiap (menit, 0 = manual)", "int", None),
     ]),
     ("Tampilan", [
+        ("guide.enabled", "Panduan customer (tombol Cara foto / Cara pakai)", "choice", _YES_NO),
         ("ui.studio_name", "Nama studio", "text", None),
         ("ui.app_title", "Judul halaman awal", "text", None),
         ("ui.tagline", "Tagline", "text", None),
@@ -3423,6 +3429,7 @@ class MainWindow(QMainWindow):
         _bg_l.addWidget(self.stack)
         self.setCentralWidget(self._bg)
         self.stack.currentChanged.connect(self._apply_screen_background)   # picture per step
+        self.stack.currentChanged.connect(lambda *_: QTimer.singleShot(0, self._update_help_btn))
         self._top_bar_widget = None
         self._build_homepage()
         self._build_layout_picker()
@@ -3784,7 +3791,21 @@ class MainWindow(QMainWindow):
             QPushButton:pressed {{ background: {COLORS['pink_dk']}; margin-top: 1px; }}
             QPushButton:disabled {{ background: {COLORS['border']}; color: {soft}; border-color: {COLORS['border']}; }}""")
         self.btn_start.clicked.connect(self._goto_layout_picker)
-        col.addWidget(self.btn_start, 0, Qt.AlignLeft)
+        start_row = QHBoxLayout()
+        start_row.setSpacing(16)
+        start_row.addWidget(self.btn_start)
+        self.btn_home_guide = QPushButton("Cara foto")
+        self.btn_home_guide.setFixedHeight(96)
+        self.btn_home_guide.setCursor(Qt.PointingHandCursor)
+        self.btn_home_guide.setFocusPolicy(Qt.NoFocus)
+        self.btn_home_guide.setStyleSheet(f"""
+            QPushButton {{ background: transparent; color: {ink}; border: 1px solid {COLORS['lilac']};
+                           border-radius: 6px; font-size: 26px; font-weight: 700; padding: 0 36px; }}
+            QPushButton:pressed {{ background: {COLORS['pink_soft']}; }}""")
+        self.btn_home_guide.clicked.connect(lambda: self._show_guide(None))
+        start_row.addWidget(self.btn_home_guide)
+        start_row.addStretch(1)
+        col.addLayout(start_row)
         col.addSpacing(16)
         hint = QLabel("")
         hint.setStyleSheet(f"color: {soft}; {mono} font-size: 13px;")
@@ -6063,6 +6084,8 @@ class MainWindow(QMainWindow):
         self._fit_fp_layout()
         self._fit_lp_layout()
         self._fit_pick_layout()
+        if hasattr(self, "stack"):
+            self._update_help_btn()
 
     def _fit_capture_layout(self):
         if not hasattr(self, "capture_screen") or self.capture_screen is None:
@@ -6938,6 +6961,7 @@ class MainWindow(QMainWindow):
         self.ready_panel.raise_()
         self._ready_tick_fn(first=True)
         self._ready_tick.start()
+        self._update_help_btn()
         if getattr(self, "_remote_planned", False):
             self._remote_open()
 
@@ -6946,6 +6970,8 @@ class MainWindow(QMainWindow):
             self._ready_tick.stop()
             return
         if not first:
+            if getattr(self, "_guide_open", False):
+                return                            # reading the guide: the clock waits
             self._ready_left -= 1
         coupon = getattr(self, "_coupon", None)
         if self._ready_left <= 0 and self._ready_job is None:
@@ -7063,6 +7089,8 @@ class MainWindow(QMainWindow):
         self._photo_time_up = False
         self._start_phase("photo")
         self._ready_mode = False
+        self._close_guide()
+        self._update_help_btn()
         self._ready_tick.stop()
         self.ready_panel.hide()
         if self._cam_frame_seen:                     # camera already live: straight to the countdown
@@ -7718,6 +7746,8 @@ class MainWindow(QMainWindow):
         if self._phase is None:
             self._phase_timer.stop()
             return
+        if getattr(self, "_guide_open", False):
+            return                                # reading the guide: the clock waits
         idx = self.stack.currentIndex()
         if self._phase == "frame" and idx == getattr(self, "SCREEN_PAYMENT", -1):
             self._phase_paused = True             # paying bonus photos / extra prints
@@ -7873,6 +7903,268 @@ class MainWindow(QMainWindow):
                     f"border-radius: 18px; }}")
         return ("QPushButton { background: rgba(255,255,255,0.92); border: 5px solid transparent; "
                 "border-radius: 18px; } QPushButton:hover { border-color: #FFC2D8; }")
+
+    # ---- Customer quick guide ---------------------------------------------------
+    def _guide_on(self):
+        return bool((CONFIG.get("guide", {}) or {}).get("enabled", True))
+
+    def _guide_key_for_screen(self):
+        """The guide step of the screen on show, or None (no help there right now)."""
+        idx = self.stack.currentIndex()
+        keys = {self.SCREEN_LAYOUTS: "paket", self.SCREEN_CODE: "kode", self.SCREEN_FRAMES: "frame",
+                self.SCREEN_DONE: "selesai", self.SCREEN_CAPTURE: "foto"}
+        for attr, key in (("SCREEN_CONTACT", "data"), ("SCREEN_PAYMENT", "bayar"),
+                          ("SCREEN_COUPON", "kode"), ("SCREEN_PICK", "pilih")):
+            if hasattr(self, attr):
+                keys[getattr(self, attr)] = key
+        key = keys.get(idx)
+        if key == "foto" and not self._ready_mode:
+            return None                           # posing: no button in the way
+        return key
+
+    def _update_help_btn(self):
+        """"? Cara pakai" in a free corner of the current screen (bottom left; bottom
+        right on the frame screen). The home screen has its own "Cara foto" button."""
+        if not hasattr(self, "stack"):
+            return
+        on = self._guide_on()
+        if hasattr(self, "btn_home_guide"):
+            self.btn_home_guide.setVisible(on)
+        if getattr(self, "_guide_overlay", None) is not None \
+                and getattr(self, "_guide_screen", None) != self.stack.currentIndex():
+            self._close_guide()                   # the session moved on by itself
+        btn = getattr(self, "_help_btn", None)
+        key = self._guide_key_for_screen() if on else None
+        if not key:
+            if btn is not None:
+                btn.hide()
+            return
+        screen = self.stack.currentWidget()
+        if btn is None:
+            btn = QPushButton("?   Cara pakai")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setFixedHeight(60)
+            btn.setStyleSheet(f"""
+                QPushButton {{ background: {COLORS['card']}; color: {COLORS['ink']};
+                               border: 1px solid {COLORS['lilac']}; border-radius: 30px;
+                               font-size: 22px; font-weight: 800; padding: 0 28px; }}
+                QPushButton:pressed {{ background: {COLORS['pink_soft']}; }}""")
+            btn.clicked.connect(lambda: self._show_guide(self._guide_key_for_screen()))
+            self._help_btn = btn
+        if btn.parent() is not screen:
+            btn.setParent(screen)
+        btn.adjustSize()
+        w = max(btn.sizeHint().width(), 220)
+        btn.resize(w, 60)
+        right = self.stack.currentIndex() == self.SCREEN_FRAMES
+        btn.move(screen.width() - w - 36 if right else 36, screen.height() - 60 - 32)
+        btn.show()
+        btn.raise_()
+
+    def _guide_pixmap(self, key, w, h):
+        pm = QPixmap(w, h)
+        pm.fill(Qt.transparent)
+        kind, data = guide.illustration(key, BASE_DIR)
+        try:
+            if kind == "file" and Path(data).suffix.lower() == ".png":
+                src = QPixmap(str(data))
+                if not src.isNull():
+                    return src.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            elif kind:
+                from PyQt5.QtSvg import QSvgRenderer
+                r = QSvgRenderer(QByteArray(data) if kind == "svg" else str(data))
+                if r.isValid():
+                    p = QPainter(pm)
+                    p.setRenderHint(QPainter.Antialiasing)
+                    r.render(p, QRectF(0, 0, w, h))
+                    p.end()
+        except Exception as e:
+            LOG.warning(f"[GUIDE] picture {key}: {e}")
+        return pm
+
+    def _guide_limits(self):
+        t = CONFIG.get("session_timer", {}) or {}
+        try:
+            return float(t.get("photo_minutes", 0) or 0), float(t.get("frame_minutes", 0) or 0)
+        except (TypeError, ValueError):
+            return 0, 0
+
+    def _close_guide(self):
+        ov = getattr(self, "_guide_overlay", None)
+        self._guide_overlay = None
+        self._guide_open = False
+        if ov is not None:
+            ov.hide()
+            ov.deleteLater()
+
+    def _show_guide(self, key=None):
+        """key = one step's card (from "? Cara pakai"); None = every step (home)."""
+        self._close_guide()
+        host = self.centralWidget()
+        acc, ink, soft = COLORS["pink"], COLORS["ink"], COLORS["ink_soft"]
+        mode = "coupon" if coupon_mode() else "qris"
+        seq = guide.SEQUENCE[mode]
+        photo_min, frame_min = self._guide_limits()
+        dim = QWidget(host)
+        dim.setAttribute(Qt.WA_StyledBackground, True)
+        dim.setStyleSheet("background: rgba(26, 25, 24, 175);")
+        dim.setGeometry(0, 0, host.width(), host.height())
+        dim.mousePressEvent = lambda e: self._close_guide()          # tap outside: close
+        box = QWidget(dim)
+        box.setAttribute(Qt.WA_StyledBackground, True)
+        box.setAttribute(Qt.WA_NoMousePropagation, True)
+        box.setObjectName("guideBox")
+        box.setStyleSheet(f"#guideBox {{ background: {COLORS['card']}; border-radius: 28px; }}"
+                          f"QLabel {{ background: transparent; border: none; }}")
+        mono = (f"font-family: '{FONT_MONO}'; font-size: 18px; letter-spacing: 4px; "
+                f"color: {acc}; font-weight: 700;")
+
+        def button(text, primary, fn):
+            b = QPushButton(text)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setFixedHeight(76)
+            b.setStyleSheet(
+                f"QPushButton {{ background: {acc if primary else 'transparent'}; "
+                f"color: {COLORS['cream'] if primary else ink}; "
+                f"border: 1px solid {COLORS['pink_dk'] if primary else COLORS['lilac']}; border-radius: 6px; "
+                f"font-size: 24px; font-weight: 800; padding: 0 40px; }}"
+                f"QPushButton:pressed {{ background: {COLORS['pink_dk'] if primary else COLORS['pink_soft']}; }}")
+            b.clicked.connect(fn)
+            return b
+
+        if key:
+            title, lines = guide.step_text(key, photo_min, frame_min)
+            step = guide.PART_OF.get(key, key)
+            n = seq.index(step) + 1 if step in seq else None
+            lay = QHBoxLayout(box)
+            lay.setContentsMargins(48, 44, 56, 44)
+            lay.setSpacing(40)
+            pic = QLabel()
+            pic.setPixmap(self._guide_pixmap(key, 560, 420))
+            pic.setFixedSize(560, 420)
+            lay.addWidget(pic, 0, Qt.AlignVCenter)
+            col = QVBoxLayout()
+            col.setSpacing(14)
+            eb = QLabel(f"LANGKAH {n} DARI {len(seq)}" if n else "PANDUAN")
+            eb.setStyleSheet(mono)
+            col.addWidget(eb)
+            t = QLabel(title)
+            t.setWordWrap(True)
+            t.setStyleSheet(f"color: {ink}; font-size: 56px; font-weight: 700; font-family: '{FONT_DISPLAY}';")
+            col.addWidget(t)
+            col.addSpacing(6)
+            for i, line in enumerate(lines, 1):
+                row = QHBoxLayout()
+                row.setSpacing(16)
+                num = QLabel(f"{i:02d}")
+                num.setFixedWidth(44)
+                num.setAlignment(Qt.AlignRight | Qt.AlignTop)
+                num.setStyleSheet(f"font-family: '{FONT_MONO}'; font-size: 20px; color: {acc}; "
+                                  f"font-weight: 700; padding-top: 5px;")
+                txt = QLabel(line)
+                txt.setWordWrap(True)
+                txt.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+                txt.setStyleSheet(f"color: {ink}; font-size: 26px; font-weight: 600; padding-bottom: 6px;")
+                row.addWidget(num, 0, Qt.AlignTop)
+                row.addWidget(txt, 1)
+                col.addLayout(row)
+            col.addSpacing(10)
+            col.addStretch(1)
+            btns = QHBoxLayout()
+            btns.setSpacing(14)
+            btns.addWidget(button("Oke, mengerti", True, self._close_guide))
+            btns.addWidget(button("Semua langkah", False, lambda: self._show_guide(None)))
+            btns.addStretch(1)
+            col.addLayout(btns)
+            lay.addLayout(col, 1)
+            bw = min(1280, host.width() - 80)
+            bh = max(520, lay.totalHeightForWidth(bw) + 24 if lay.hasHeightForWidth() else 600)
+        else:
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(56, 48, 56, 44)
+            lay.setSpacing(10)
+            studio = str((CONFIG.get("ui", {}) or {}).get("studio_name") or "NEO PHOTO").upper()
+            eb = QLabel(f"CARA FOTO DI {studio}")
+            eb.setStyleSheet(mono)
+            lay.addWidget(eb)
+            t = QLabel(f"Cuma {len(seq)} langkah")
+            t.setStyleSheet(f"color: {ink}; font-size: 60px; font-weight: 700; font-family: '{FONT_DISPLAY}';")
+            lay.addWidget(t)
+            lay.addSpacing(18)
+            cards = QHBoxLayout()
+            cards.setSpacing(20)
+            bw = min(1780, host.width() - 80)
+            cw = int((bw - 112 - 20 * (len(seq) - 1)) / len(seq))
+            ph = int((cw - 32) * 0.75)
+            for i, k in enumerate(seq, 1):
+                ttl, lns = guide.step_text(k, photo_min, frame_min)
+                card = QWidget()
+                card.setAttribute(Qt.WA_StyledBackground, True)
+                card.setObjectName("guideCard")
+                card.setStyleSheet(f"#guideCard {{ background: {COLORS['bg_mid']}; border-radius: 20px; }}")
+                cl = QVBoxLayout(card)
+                cl.setContentsMargins(16, 16, 16, 22)
+                cl.setSpacing(8)
+                pic = QLabel()
+                pic.setPixmap(self._guide_pixmap(k, cw - 32, ph))
+                pic.setFixedSize(cw - 32, ph)
+                cl.addWidget(pic)
+                nl = QLabel(f"{i:02d}")
+                nl.setStyleSheet(f"font-family: '{FONT_MONO}'; font-size: 18px; color: {acc}; "
+                                 f"font-weight: 700; letter-spacing: 3px; padding-left: 6px;")
+                cl.addWidget(nl)
+                tl = QLabel(ttl)
+                tl.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+                px = 30                                  # one line: shrink a long title to fit
+                while px > 22:
+                    f = QFont(FONT_DISPLAY)
+                    f.setPixelSize(px)
+                    f.setWeight(QFont.Bold)
+                    if QFontMetrics(f).horizontalAdvance(ttl) <= cw - 32 - 16:
+                        break
+                    px -= 1
+                tl.setStyleSheet(f"color: {ink}; font-size: {px}px; font-weight: 700; "
+                                 f"font-family: '{FONT_DISPLAY}'; padding-left: 6px;")
+                cl.addWidget(tl)
+                dl = QLabel(lns[0] if lns else "")
+                dl.setWordWrap(True)
+                dl.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+                dl.setStyleSheet(f"color: {soft}; font-size: 21px; font-weight: 600; padding-left: 6px;")
+                cl.addWidget(dl)
+                cl.addStretch(1)
+                card.setFixedWidth(cw)
+                cards.addWidget(card)
+            lay.addLayout(cards)
+            lay.addSpacing(22)
+            foot = QHBoxLayout()
+            foot.setSpacing(14)
+            limits = []
+            if photo_min:
+                limits.append(f"foto {photo_min:g} menit")
+            if frame_min:
+                limits.append(f"pilih foto & frame {frame_min:g} menit")
+            note = QLabel(("Waktu: " + " \u00b7 ".join(limits) + ". Jam ada di pojok layar.") if limits
+                          else "Tekan ? Cara pakai di tiap layar kalau bingung.")
+            note.setWordWrap(True)
+            note.setStyleSheet(f"color: {soft}; font-size: 21px; font-weight: 600;")
+            foot.addWidget(note, 1)
+            foot.addWidget(button("Tutup", False, self._close_guide))
+            if self.stack.currentIndex() == self.SCREEN_HOME:
+                foot.addWidget(button("Mulai Sesi", True,
+                                      lambda: (self._close_guide(), self._goto_layout_picker())))
+            lay.addLayout(foot)
+            bh = min(host.height() - 60, lay.totalHeightForWidth(bw) if lay.hasHeightForWidth() else 760)
+            bh = max(bh, ph + 420)
+        box.setFixedSize(bw, min(bh, host.height() - 60))
+        box.move((host.width() - bw) // 2, max(30, (host.height() - box.height()) // 2))
+        self._guide_overlay = dim
+        self._guide_screen = self.stack.currentIndex()
+        self._guide_open = True
+        LOG.info(f"[GUIDE] {'step ' + key if key else 'all steps'}")
+        dim.show()
+        dim.raise_()
 
     def _show_popup(self, parent, title, body, button="OK"):
         """Big centred notice over a screen; tap OK (or wait) to close."""

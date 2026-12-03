@@ -26,7 +26,7 @@ if errorlevel 1 (
 ".venv-build\Scripts\python.exe" -m PyInstaller --noconfirm --onefile --clean --windowed --name NeoPhoto ^
   --add-data "EDSDK\Dll;EDSDK\Dll" ^
   --add-data "stickers;stickers" --add-data "foto_bareng;foto_bareng" --add-data "models;models" ^
-  --hidden-import canon_edsdk --hidden-import effects --hidden-import stickers --hidden-import fotobareng --hidden-import remote_sync --hidden-import beauty --hidden-import looks --hidden-import dnp_status --hidden-import web_bridge --hidden-import PyQt5.QtWebEngineWidgets ^
+  --hidden-import canon_edsdk --hidden-import effects --hidden-import stickers --hidden-import fotobareng --hidden-import remote_sync --hidden-import guide --hidden-import PyQt5.QtSvg --hidden-import beauty --hidden-import looks --hidden-import dnp_status --hidden-import web_bridge --hidden-import PyQt5.QtWebEngineWidgets ^
   --hidden-import win32print --hidden-import win32ui --hidden-import win32con ^
   --hidden-import qrcode --hidden-import truststore --hidden-import certifi ^
   --hidden-import google.oauth2.credentials --hidden-import google_auth_oauthlib.flow ^

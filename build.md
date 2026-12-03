@@ -61,7 +61,7 @@ pyinstaller --noconfirm --onefile --clean --windowed --name NeoPhoto ^
   --add-data "EDSDK\Dll;EDSDK\Dll" ^
   --add-data "stickers;stickers" --add-data "foto_bareng;foto_bareng" --add-data "models;models" ^
   --hidden-import canon_edsdk --hidden-import effects --hidden-import stickers --hidden-import fotobareng ^
-  --hidden-import remote_sync --hidden-import beauty --hidden-import looks --hidden-import dnp_status ^
+  --hidden-import remote_sync --hidden-import guide --hidden-import PyQt5.QtSvg --hidden-import beauty --hidden-import looks --hidden-import dnp_status ^
   --hidden-import web_bridge --hidden-import PyQt5.QtWebEngineWidgets ^
   --hidden-import win32print --hidden-import win32ui --hidden-import win32con ^
   --hidden-import qrcode --hidden-import truststore --hidden-import certifi ^
@@ -91,6 +91,7 @@ Why each flag:
 | `--add-data "EDSDK\Dll;EDSDK\Dll"` | Ships the 64-bit Canon DLLs inside the exe. Optional: without it, put `EDSDK.dll` + `EdsImage.dll` next to the exe (or in an `EDSDK\Dll` folder next to it) instead. |
 | `--hidden-import canon_edsdk` | It's imported lazily (only when `camera.source = "canon"`), so force it into the bundle. |
 | `--hidden-import stickers / fotobareng / remote_sync / beauty / looks` | The app's own modules: stickers, foto bareng, frames / products / updates from Drive, beauty, film looks. |
+| `--hidden-import guide --hidden-import PyQt5.QtSvg` | Customer quick guide (step cards and their vector pictures). |
 | `--add-data stickers / foto_bareng / models` | Built-in sticker pack, "Geng Kucing" set and face model inside the exe (fallback when the folders are missing). |
 | `--collect-data mediapipe --collect-binaries mediapipe` | Beauty and face points; without it beauty is off in the exe. |
 | `--hidden-import win32*` | The printing modules are imported inside functions. |
