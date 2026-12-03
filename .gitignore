@@ -12,3 +12,4 @@ webdata/
 products_central.json
 _update/
 frames/.drive_sync.json
+*.pem
