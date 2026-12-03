@@ -166,12 +166,13 @@ _FALLBACK_DEFAULTS = {
     # Bonus shots on top of the layout's poses. Guest shoots poses+extra,
     # then picks which ones go into the frame. 0 = no picking step.
     "extra_shots":             2,
-    # Every shot (retakes + bonus) saved locally as its own JPG; only the
-    # photos picked on the pick screen are uploaded to the session's Drive
-    # folder (subfolder "foto-individu").
+    # Every shot (retakes + bonus) saved locally as its own JPG; the photos
+    # picked on the pick screen are uploaded to the session's Drive folder
+    # (subfolder "foto-individu"), or every shot with "upload_all".
     "individual_photos": {
         "save":          True,
         "upload":        True,
+        "upload_all":    False,
         "apply_filter":  True,
         "jpeg_quality":  95,
     },
@@ -569,6 +570,8 @@ SETTINGS_SPEC = [
         ("printing.max_extra_prints", "Maks. cetak tambahan", "int", None),
         ("gdrive.enabled", "Upload ke Google Drive", "choice", _YES_NO),
         ("gdrive.event_name", "Nama event (folder Drive)", "text", None),
+        ("individual_photos.upload_all", "Soft file: semua foto, termasuk yang tidak dipilih customer",
+         "choice", [(False, "Hanya yang dipilih"), (True, "Semua foto")]),
     ]),
     ("Frame, produk & update", [
         ("remote.frames_folder_id", "ID folder frame di Google Drive (folder publik)", "text", None),
@@ -8794,6 +8797,7 @@ class MainWindow(QMainWindow):
             shot_stickers = []
         retouch = _beauty_level() if getattr(self, "_pending_beauty", False) else 0.0
         quality = int(icfg.get("jpeg_quality", 95))
+        upload_all = bool(icfg.get("upload_all", False))
         out_dir = SAVE_DIR / f"SESSION_{ts}"
 
         def _work():
@@ -8819,11 +8823,12 @@ class MainWindow(QMainWindow):
                         path = out_dir / name
                         path.write_bytes(buf.tobytes())
                         job["files"].append((name, path))
-                        if i in picked:
+                        if upload_all or i in picked:
                             job["upload"].append((name, path))
                     except Exception as e:
                         LOG.error(f"[INDIV] shot {i + 1} failed: {e}")
-                LOG.info(f"[INDIV] saved {len(job['files'])}/{len(shots)} to {out_dir}")
+                LOG.info(f"[INDIV] saved {len(job['files'])}/{len(shots)} to {out_dir}; "
+                         f"{len(job['upload'])} for Drive ({'all' if upload_all else 'picked'})")
             finally:
                 job["done"].set()
 
