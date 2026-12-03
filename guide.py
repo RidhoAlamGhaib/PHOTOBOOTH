@@ -330,3 +330,213 @@ def step_text(key, photo_min=0, frame_min=0):
     if key in ("pilih", "frame") and frame_min:
         lines.append(f"Waktu pilih foto dan frame {frame_min:g} menit")
     return title, lines
+
+
+# ---- Auto tips: one card of action tiles on the steps where people get stuck ----------
+# Shown once per session, before the step, with a short wait before it can be closed.
+# At most 4 tiles (working memory holds about four chunks); each tile is one picture
+# with its words right under it: a bold verb and one short line.
+# (title, numbered, [(icon, label, line), ...]); numbered = the order matters.
+TIPS = {
+    "ready": ("Sebelum mulai foto", True, [
+        ("sticker", "Pilih stiker", "Opsional, di sebelah kanan"),
+        ("start", "Tekan MULAI FOTO", "Lalu masuk ke ruangan"),
+        ("countdown", "Hitung mundur", "Ganti gaya tiap foto"),
+        ("retry", "Belum pas? Retry", "Sebelum tekan Next"),
+    ]),
+    "pick": ("Pilih foto favorit", True, [
+        ("tapnum", "Ketuk foto", "Urutan ketuk = urutan di frame"),
+        ("reset", "Salah pilih?", "Tekan Ulang Pilih"),
+        ("next", "Tekan Lanjut", "Setelah fotonya cukup"),
+    ]),
+    "edit": ("Edit sebelum cetak", False, [
+        ("swap", "Tukar posisi", "Ketuk 2 foto di kiri"),
+        ("zoom", "Zoom & geser", "Ketuk foto di frame"),
+        ("addsticker", "Tambah stiker", "Pilih di kanan, geser di frame"),
+        ("chooseframe", "Pilih frame", "Di bagian bawah layar"),
+    ]),
+}
+# Which tips a screen's "? Cara pakai" opens instead of its step card.
+TIPS_FOR_STEP = {"foto": "ready", "pilih": "pick", "frame": "edit"}
+
+
+def _tsvg(body):
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180" width="240" height="180">'
+            f'<circle cx="120" cy="92" r="80" fill="{PAPER}"/>' + body + '</svg>')
+
+
+def _tap(cx, cy):
+    return (f'<circle cx="{cx}" cy="{cy}" r="27" fill="none" stroke="{INK}" stroke-opacity="0.15" stroke-width="2"/>'
+            f'<circle cx="{cx}" cy="{cy}" r="17" fill="none" stroke="{INK}" stroke-opacity="0.32" stroke-width="2"/>'
+            f'<circle cx="{cx}" cy="{cy}" r="7.5" fill="{INK}"/>')
+
+
+def _arrow_btn(x, y, w, h, primary=True):
+    fill = TERRA if primary else CARD
+    line = CARD if primary else INK
+    out = (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{fill}" '
+           + ('' if primary else HAIR) + '/>')
+    out += f'<rect x="{x+22}" y="{y+h/2-4}" width="{w*0.42:.0f}" height="8" rx="4" fill="{line}" fill-opacity="{1 if primary else 0.5}"/>'
+    if primary:
+        ax = x + w - 34
+        out += (f'<path d="M{ax} {y+h/2} h16 m-6 -6 l6 6 l-6 6" fill="none" stroke="{line}" stroke-width="3" '
+                f'stroke-linecap="round" stroke-linejoin="round"/>')
+    return out
+
+
+def _bow(cx, cy, s=1.0, fill=TERRA):
+    return (f'<g transform="translate({cx} {cy}) scale({s})">'
+            f'<path d="M0 0 C-14 -16 -30 -12 -28 2 C-26 16 -12 12 0 0 Z" fill="{fill}"/>'
+            f'<path d="M0 0 C14 -16 30 -12 28 2 C26 16 12 12 0 0 Z" fill="{fill}"/>'
+            f'<path d="M-3 3 L-10 20 M3 3 L10 20" stroke="{fill}" stroke-width="4" stroke-linecap="round"/>'
+            f'<circle cx="0" cy="0" r="6" fill="{TERRA_DK}"/></g>')
+
+
+def _circ_arrow(cx, cy, r, color, ccw=False):
+    # Three quarters of a circle with an arrow head.
+    # Both end at the side, heading up: the head is a chevron pointing up.
+    ex = cx - r if not ccw else cx + r
+    d = f"M{cx} {cy-r} A{r} {r} 0 1 {0 if ccw else 1} {ex} {cy}"
+    head = f"M{ex-6} {cy+5} L{ex} {cy-1} L{ex+6} {cy+5}"
+    return (f'<path d="{d}" fill="none" stroke="{color}" stroke-width="4" stroke-linecap="round"/>'
+            f'<path d="{head}" fill="none" stroke="{color}" stroke-width="4" stroke-linecap="round" '
+            f'stroke-linejoin="round"/>')
+
+
+def _icon_sticker():
+    b = f'<rect x="66" y="58" width="108" height="86" rx="4" fill="{CARD}" {HAIR}/>'
+    b += f'<rect x="74" y="66" width="92" height="70" fill="{SAGE}"/>'
+    b += _bow(120, 62, 1.0)
+    b += ('<path d="M182 46 l4 9 9 4 -9 4 -4 9 -4 -9 -9 -4 9 -4 z" '
+          f'fill="{BUTTER}" stroke="{INK}" stroke-opacity="0.4" stroke-width="1.2"/>')
+    return _tsvg(b)
+
+
+def _icon_start():
+    b = f'<rect x="44" y="66" width="152" height="50" rx="6" fill="{TERRA}"/>'
+    b += f'<rect x="72" y="87" width="96" height="9" rx="4.5" fill="{CARD}"/>'
+    b += _tap(176, 120)
+    return _tsvg(b)
+
+
+def _icon_countdown():
+    b = f'<circle cx="120" cy="92" r="52" fill="none" stroke="#E4DDD3" stroke-width="10"/>'
+    b += (f'<path d="M120 40 A52 52 0 1 1 68 92" fill="none" stroke="{TERRA}" stroke-width="10" '
+          f'stroke-linecap="round"/>')
+    b += f'<rect x="110" y="72" width="20" height="10" rx="3" fill="{INK}"/>'
+    b += f'<rect x="94" y="78" width="52" height="38" rx="8" fill="{INK}"/>'
+    b += f'<circle cx="120" cy="97" r="13" fill="{CARD}"/><circle cx="120" cy="97" r="7" fill="{SAGE}"/>'
+    return _tsvg(b)
+
+
+def _icon_retry():
+    b = f'<rect x="58" y="50" width="124" height="88" rx="4" fill="{CARD}" {HAIR}/>'
+    b += f'<rect x="66" y="58" width="108" height="72" fill="{TAUPE}"/>'
+    b += f'<circle cx="120" cy="94" r="28" fill="{INK}"/>'
+    b += _circ_arrow(120, 94, 13, CARD)
+    return _tsvg(b)
+
+
+def _icon_poses():
+    b = ""
+    for i, (tone, rot) in enumerate(((TERRA, -6), (SAGE, 2), (BUTTER, 7))):
+        x = 48 + i * 50
+        b += (f'<g transform="rotate({rot} {x+24} 92)"><rect x="{x}" y="58" width="48" height="64" rx="3" '
+              f'fill="{CARD}" {HAIR}/><rect x="{x+6}" y="64" width="36" height="40" fill="{tone}"/></g>')
+    return _tsvg(b)
+
+
+def _icon_tapnum():
+    b = ""
+    for i, (tone, dots) in enumerate(((SAGE, 1), (TERRA, 2))):
+        x = 50 + i * 74
+        b += (f'<rect x="{x}" y="56" width="66" height="54" rx="3" fill="{CARD}" stroke="{TERRA}" stroke-width="3"/>'
+              f'<rect x="{x+5}" y="61" width="56" height="44" fill="{tone}"/>')
+        b += f'<circle cx="{x+58}" cy="62" r="11" fill="{TERRA_DK}"/>'
+        for d in range(dots):
+            b += f'<circle cx="{x+58 - (dots-1)*2.6 + d*5.2:.1f}" cy="62" r="2" fill="{CARD}"/>'
+    b += _tap(160, 96)
+    return _tsvg(b)
+
+
+def _icon_reset():
+    b = f'<rect x="50" y="70" width="140" height="46" rx="6" fill="{CARD}" {HAIR}/>'
+    b += _circ_arrow(80, 93, 12, INK, ccw=True)
+    b += f'<rect x="102" y="89" width="68" height="8" rx="4" fill="{INK}" fill-opacity="0.5"/>'
+    return _tsvg(b)
+
+
+def _icon_next():
+    return _tsvg(_arrow_btn(50, 70, 140, 46) + _tap(168, 112))
+
+
+def _icon_swap():
+    b = f'<rect x="62" y="56" width="50" height="72" fill="{SAGE}"/>'
+    b += f'<rect x="128" y="56" width="50" height="72" fill="{TERRA}"/>'
+    b += (f'<path d="M86 48 C96 28 144 28 154 48" fill="none" stroke="{INK}" stroke-width="3.5" stroke-linecap="round"/>'
+          f'<path d="M146 44 L154 49 L157 40" fill="none" stroke="{INK}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>'
+          f'<path d="M154 136 C144 156 96 156 86 136" fill="none" stroke="{INK}" stroke-width="3.5" stroke-linecap="round"/>'
+          f'<path d="M94 140 L86 135 L83 144" fill="none" stroke="{INK}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>')
+    return _tsvg(b)
+
+
+def _icon_zoom():
+    b = f'<rect x="84" y="34" width="72" height="112" fill="{BUTTER}"/>'
+    b += f'<rect x="84" y="34" width="72" height="112" fill="none" stroke="{INK}" stroke-width="3"/>'
+    b += (f'<path d="M98 50 L142 130 M98 50 v14 M98 50 h14 M142 130 v-14 M142 130 h-14" fill="none" '
+          f'stroke="{INK}" stroke-width="3" stroke-linecap="round" transform="rotate(-12 120 90)"/>')
+    # Move: four little arrows.
+    cx, cy = 188, 118
+    b += f'<circle cx="{cx}" cy="{cy}" r="22" fill="{INK}"/>'
+    for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+        x2, y2 = cx + dx * 13, cy + dy * 13
+        px, py = -dy, dx
+        b += (f'<path d="M{cx} {cy} L{x2} {y2} M{x2 - dx*5 + px*4} {y2 - dy*5 + py*4} L{x2} {y2} '
+              f'L{x2 - dx*5 - px*4} {y2 - dy*5 - py*4}" fill="none" stroke="{CARD}" stroke-width="2.6" '
+              f'stroke-linecap="round" stroke-linejoin="round"/>')
+    return _tsvg(b)
+
+
+def _icon_addsticker():
+    b = f'<rect x="72" y="34" width="84" height="118" rx="3" fill="{CARD}" {HAIR}/>'
+    for x, y, tone in ((80, 46, SAGE), (116, 46, TAUPE), (80, 96, TERRA), (116, 96, BUTTER)):
+        b += f'<rect x="{x}" y="{y}" width="32" height="46" fill="{tone}"/>'
+    b += ('<path d="M150 40 l5 10.2 11.2 1.6 -8.1 7.9 1.9 11.2 -10 -5.3 -10 5.3 1.9 -11.2 -8.1 -7.9 '
+          f'11.2 -1.6 z" fill="{TERRA}" stroke="{CARD}" stroke-width="2.5" stroke-linejoin="round"/>')
+    b += (f'<path d="M190 132 C196 100 180 78 160 66" fill="none" stroke="{INK}" stroke-opacity="0.5" '
+          f'stroke-width="2.5" stroke-dasharray="5 6" stroke-linecap="round"/>')
+    b += f'<circle cx="192" cy="138" r="14" fill="{INK}"/>'
+    b += (f'<path d="M192 131 v14 M185 138 h14" stroke="{CARD}" stroke-width="3" stroke-linecap="round"/>')
+    return _tsvg(b)
+
+
+def _icon_chooseframe():
+    b = ""
+    for i, tone in enumerate((CARD, INK, "#E9C9C0")):
+        x = 52 + i * 50
+        sel = i == 0
+        b += (f'<rect x="{x}" y="52" width="42" height="60" rx="3" fill="{tone}" '
+              + (f'stroke="{TERRA}" stroke-width="3"' if sel else HAIR) + '/>')
+        inner = CARD if tone == INK else "#F3EFEA"
+        b += f'<rect x="{x+6}" y="60" width="13" height="18" fill="{inner}"/><rect x="{x+23}" y="60" width="13" height="18" fill="{inner}"/>'
+        b += f'<rect x="{x+6}" y="82" width="13" height="18" fill="{inner}"/><rect x="{x+23}" y="82" width="13" height="18" fill="{inner}"/>'
+    b += _check(94, 54, 11)
+    b += _tap(80, 128)
+    return _tsvg(b)
+
+
+_ICONS = {"sticker": _icon_sticker, "start": _icon_start, "countdown": _icon_countdown,
+          "retry": _icon_retry, "poses": _icon_poses, "tapnum": _icon_tapnum, "reset": _icon_reset,
+          "next": _icon_next, "swap": _icon_swap, "zoom": _icon_zoom, "addsticker": _icon_addsticker,
+          "chooseframe": _icon_chooseframe}
+
+
+def tip_icon(key, base_dir=None):
+    """Like illustration(), for a tip tile (guide/tip_<key>.png|svg overrides it)."""
+    if base_dir is not None:
+        for ext in (".png", ".svg"):
+            p = Path(base_dir) / "guide" / f"tip_{key}{ext}"
+            if p.is_file():
+                return "file", p
+    fn = _ICONS.get(key)
+    return ("svg", fn().encode("utf-8")) if fn else (None, None)

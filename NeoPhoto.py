@@ -419,8 +419,12 @@ _FALLBACK_DEFAULTS = {
         "logs_days":              60,    # logs/
     },
     # Customer quick guide: "Cara foto" on the home screen and "? Cara pakai" on each step.
+    # auto: the short tips open by themselves (once per session) before shooting, on the
+    # pick screen and on the edit screen; read_seconds: they can be closed after that long.
     "guide": {
         "enabled": True,
+        "auto": True,
+        "read_seconds": 5,
     },
     "ui": {
         "studio_name":      "NEO PHOTO STUDIO",
@@ -602,6 +606,8 @@ SETTINGS_SPEC = [
     ]),
     ("Tampilan", [
         ("guide.enabled", "Panduan customer (tombol Cara foto / Cara pakai)", "choice", _YES_NO),
+        ("guide.auto", "Panduan muncul sendiri: sebelum foto, pilih foto, edit", "choice", _YES_NO),
+        ("guide.read_seconds", "Waktu baca panduan sebelum bisa ditutup (detik)", "int", None),
         ("ui.studio_name", "Nama studio", "text", None),
         ("ui.app_title", "Judul halaman awal", "text", None),
         ("ui.tagline", "Tagline", "text", None),
@@ -6868,6 +6874,7 @@ class MainWindow(QMainWindow):
         return min(MAX_SLOTS, n + max(0, int(getattr(self, "extra_shots", 0) or 0)))
 
     def _start_session(self):
+        self._tips_seen = set()
         self.extra_shots = max(0, int(CONFIG.get("extra_shots", 0) or 0))
         self._remote_close()
         self._remote_planned = _remote_wanted() and self.web_bridge is not None
@@ -6962,6 +6969,7 @@ class MainWindow(QMainWindow):
         self._ready_tick_fn(first=True)
         self._ready_tick.start()
         self._update_help_btn()
+        self._auto_tips("ready")
         if getattr(self, "_remote_planned", False):
             self._remote_open()
 
@@ -7832,6 +7840,7 @@ class MainWindow(QMainWindow):
         self._refresh_extra_card()
         self.stack.setCurrentIndex(self.SCREEN_FRAMES)
         QTimer.singleShot(0, self._fit_fp_layout)
+        self._auto_tips("edit")
 
     # =============== PICK SCREEN (keep N of N+bonus shots) ===============
     def _build_pick_screen(self):
@@ -7950,7 +7959,7 @@ class MainWindow(QMainWindow):
                                border: 1px solid {COLORS['lilac']}; border-radius: 30px;
                                font-size: 22px; font-weight: 800; padding: 0 28px; }}
                 QPushButton:pressed {{ background: {COLORS['pink_soft']}; }}""")
-            btn.clicked.connect(lambda: self._show_guide(self._guide_key_for_screen()))
+            btn.clicked.connect(self._open_help)
             self._help_btn = btn
         if btn.parent() is not screen:
             btn.setParent(screen)
@@ -7961,6 +7970,203 @@ class MainWindow(QMainWindow):
         btn.move(screen.width() - w - 36 if right else 36, screen.height() - 60 - 32)
         btn.show()
         btn.raise_()
+
+    def _open_help(self):
+        """"? Cara pakai": the step's tips where it has them, else its step card."""
+        key = self._guide_key_for_screen()
+        tips = guide.TIPS_FOR_STEP.get(key)
+        if tips:
+            self._show_tips(tips)
+        elif key:
+            self._show_guide(key)
+
+    def _auto_tips(self, name):
+        """Open the tips for this step by themselves, once per session."""
+        g = CONFIG.get("guide", {}) or {}
+        if not self._guide_on() or not g.get("auto", True):
+            return
+        seen = self.__dict__.setdefault("_tips_seen", set())
+        if name in seen:
+            return
+        seen.add(name)
+        try:
+            secs = max(0, min(30, int(g.get("read_seconds", 5) or 0)))
+        except (TypeError, ValueError):
+            secs = 5
+        screen = self.stack.currentIndex()
+
+        def show():
+            if self.stack.currentIndex() != screen or getattr(self, "_guide_overlay", None) is not None:
+                return
+            if name == "ready" and not self._ready_mode:
+                return
+            self._show_tips(name, secs)
+        QTimer.singleShot(350, show)
+
+    def _tip_pixmap(self, icon, w, h):
+        pm = QPixmap(w, h)
+        pm.fill(Qt.transparent)
+        kind, data = guide.tip_icon(icon, BASE_DIR)
+        try:
+            if kind == "file" and Path(data).suffix.lower() == ".png":
+                src = QPixmap(str(data))
+                if not src.isNull():
+                    return src.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            elif kind:
+                from PyQt5.QtSvg import QSvgRenderer
+                r = QSvgRenderer(QByteArray(data) if kind == "svg" else str(data))
+                if r.isValid():
+                    p = QPainter(pm)
+                    p.setRenderHint(QPainter.Antialiasing)
+                    r.render(p, QRectF(0, 0, w, h))
+                    p.end()
+        except Exception as e:
+            LOG.warning(f"[GUIDE] tip picture {icon}: {e}")
+        return pm
+
+    def _show_tips(self, name, wait=0):
+        """Action tiles for one step (guide.TIPS): a picture each, the words right under it.
+        wait > 0: the button counts down, and only then closes the card."""
+        self._close_guide()
+        title, numbered, tiles = guide.TIPS[name]
+        tiles = list(tiles)
+        if name == "ready":
+            if getattr(self, "_remote_planned", False):
+                tiles[1] = ("start", "Scan QR di layar", "Lalu tekan FOTO di HP")
+                tiles[3] = ("next", "Sudah cukup?", "Tekan SELESAI")
+            elif _continuous():
+                tiles[3] = ("poses", "Foto beruntun", "Pilih yang terbaik nanti")
+        elif name == "pick":
+            tiles[2] = ("next", "Tekan Lanjut", f"Setelah {self.shots_per_session} foto dipilih")
+        photo_min, frame_min = self._guide_limits()
+        if name == "ready":
+            note = f"Waktu foto {photo_min:g} menit. Jam ada di pojok kanan atas." if photo_min else ""
+        else:
+            note = f"Waktu pilih foto & frame {frame_min:g} menit." if frame_min else ""
+            if name == "edit":
+                note = (note + " " if note else "") + "Selesai? Tekan LANJUT untuk cetak."
+        host = self.centralWidget()
+        acc, ink, soft = COLORS["pink"], COLORS["ink"], COLORS["ink_soft"]
+        dim = QWidget(host)
+        dim.setAttribute(Qt.WA_StyledBackground, True)
+        dim.setStyleSheet("background: rgba(26, 25, 24, 175);")
+        dim.setGeometry(0, 0, host.width(), host.height())
+        state = {"left": max(0, int(wait))}
+        dim.mousePressEvent = lambda e: state["left"] <= 0 and self._close_guide()
+        box = QWidget(dim)
+        box.setAttribute(Qt.WA_StyledBackground, True)
+        box.setAttribute(Qt.WA_NoMousePropagation, True)
+        box.setObjectName("guideBox")
+        box.setStyleSheet(f"#guideBox {{ background: {COLORS['card']}; border-radius: 28px; }}"
+                          f"QLabel {{ background: transparent; border: none; }}")
+        n = len(tiles)
+        bw = min(1640 if n >= 4 else 1300, host.width() - 80)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(56, 44, 56, 40)
+        lay.setSpacing(8)
+        eb = QLabel("PANDUAN SINGKAT")
+        eb.setStyleSheet(f"font-family: '{FONT_MONO}'; font-size: 18px; letter-spacing: 4px; "
+                         f"color: {acc}; font-weight: 700;")
+        lay.addWidget(eb)
+        t = QLabel(title)
+        t.setStyleSheet(f"color: {ink}; font-size: 58px; font-weight: 700; font-family: '{FONT_DISPLAY}';")
+        lay.addWidget(t)
+        lay.addSpacing(18)
+        row = QHBoxLayout()
+        row.setSpacing(20)
+        tw = int((bw - 112 - 20 * (n - 1)) / n)
+        pw = tw - 32
+        ph = int(pw * 0.75)
+        for i, (icon, label, line) in enumerate(tiles, 1):
+            card = QWidget()
+            card.setAttribute(Qt.WA_StyledBackground, True)
+            card.setObjectName("tipCard")
+            card.setStyleSheet(f"#tipCard {{ background: {COLORS['bg_mid']}; border-radius: 20px; }}")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(16, 16, 16, 24)
+            cl.setSpacing(10)
+            pic = QLabel()
+            pic.setPixmap(self._tip_pixmap(icon, pw, ph))
+            pic.setFixedSize(pw, ph)
+            cl.addWidget(pic)
+            head = QHBoxLayout()
+            head.setSpacing(12)
+            if numbered:
+                num = QLabel(str(i))
+                num.setFixedSize(40, 40)
+                num.setAlignment(Qt.AlignCenter)
+                num.setStyleSheet(f"background: {acc}; color: {COLORS['cream']}; border-radius: 20px; "
+                                  f"font-size: 22px; font-weight: 800;")
+                head.addWidget(num, 0, Qt.AlignTop)
+            lb = QLabel(label)
+            lb.setWordWrap(True)
+            lb.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            lb.setStyleSheet(f"color: {ink}; font-size: 29px; font-weight: 800;")
+            head.addWidget(lb, 1)
+            cl.addLayout(head)
+            sub = QLabel(line)
+            sub.setWordWrap(True)
+            sub.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+            sub.setStyleSheet(f"color: {soft}; font-size: 23px; font-weight: 600;")
+            cl.addWidget(sub)
+            cl.addStretch(1)
+            card.setFixedWidth(tw)
+            row.addWidget(card)
+        lay.addLayout(row)
+        lay.addSpacing(22)
+        foot = QHBoxLayout()
+        foot.setSpacing(14)
+        nl = QLabel(note)
+        nl.setWordWrap(True)
+        nl.setStyleSheet(f"color: {soft}; font-size: 22px; font-weight: 600;")
+        foot.addWidget(nl, 1)
+        ok = QPushButton()
+        ok.setCursor(Qt.PointingHandCursor)
+        ok.setFocusPolicy(Qt.NoFocus)
+        ok.setFixedHeight(80)
+        ok.setMinimumWidth(320)
+        ready_css = (f"QPushButton {{ background: {acc}; color: {COLORS['cream']}; "
+                     f"border: 1px solid {COLORS['pink_dk']}; border-radius: 6px; font-size: 26px; "
+                     f"font-weight: 800; padding: 0 44px; }}"
+                     f"QPushButton:pressed {{ background: {COLORS['pink_dk']}; }}")
+        wait_css = (f"QPushButton {{ background: {COLORS['pink_soft']}; color: {soft}; "
+                    f"border: 1px solid {COLORS['border']}; border-radius: 6px; font-size: 26px; "
+                    f"font-weight: 800; padding: 0 44px; }}")
+        ok.clicked.connect(lambda: state["left"] <= 0 and self._close_guide())
+        foot.addWidget(ok)
+        lay.addLayout(foot)
+
+        def tick():
+            if state["left"] > 0:
+                ok.setText(f"Baca dulu · {state['left']}")
+                ok.setStyleSheet(wait_css)
+                state["left"] -= 1
+                return
+            if getattr(self, "_tips_timer", None) is not None:
+                self._tips_timer.stop()
+            ok.setText("Oke, mengerti")
+            ok.setStyleSheet(ready_css)
+        tick()
+        if wait > 0:
+            if getattr(self, "_tips_timer", None) is None:
+                self._tips_timer = QTimer(self)
+                self._tips_timer.setInterval(1000)
+            try:
+                self._tips_timer.timeout.disconnect()
+            except TypeError:
+                pass
+            self._tips_timer.timeout.connect(tick)
+            self._tips_timer.start()
+        bh = lay.totalHeightForWidth(bw) if lay.hasHeightForWidth() else ph + 400
+        bh = min(max(bh + 10, ph + 380), host.height() - 60)
+        box.setFixedSize(bw, bh)
+        box.move((host.width() - bw) // 2, max(30, (host.height() - bh) // 2))
+        self._guide_overlay = dim
+        self._guide_screen = self.stack.currentIndex()
+        self._guide_open = True
+        LOG.info(f"[GUIDE] tips {name}" + (f" (read {wait}s)" if wait else ""))
+        dim.show()
+        dim.raise_()
 
     def _guide_pixmap(self, key, w, h):
         pm = QPixmap(w, h)
@@ -7991,6 +8197,9 @@ class MainWindow(QMainWindow):
             return 0, 0
 
     def _close_guide(self):
+        t = getattr(self, "_tips_timer", None)
+        if t is not None:
+            t.stop()
         ov = getattr(self, "_guide_overlay", None)
         self._guide_overlay = None
         self._guide_open = False
@@ -8255,6 +8464,7 @@ class MainWindow(QMainWindow):
         self.pick_scroll.verticalScrollBar().setValue(0)
         self.stack.setCurrentIndex(self.SCREEN_PICK)
         QTimer.singleShot(0, self._fit_pick_layout)
+        self._auto_tips("pick")
 
     def _populate_pick_grid(self):
         for c in self.pick_cards:
@@ -9615,6 +9825,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_phase_timer"):
             self._stop_phase()
             self._photo_time_up = False
+        self._tips_seen = set()                 # next customer sees the tips again
+        self._close_guide()
         self._remote_close()
         self._customer = {}
         self._promo = None

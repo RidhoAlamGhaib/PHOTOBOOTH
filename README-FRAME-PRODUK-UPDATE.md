@@ -99,8 +99,15 @@ Halaman awal punya tombol **Cara foto** (semua langkah), dan tiap layar punya to
 **? Cara pakai** di pojok bawah (kartu langkah itu saja). Selama panduan terbuka, jam sesi dan
 hitung mundur "Mulai otomatis" berhenti. Matikan di Setting → Tampilan → "Panduan customer".
 
+**Panduan singkat otomatis** muncul sendiri sekali per sesi di 3 langkah yang paling sering bikin
+bingung: sebelum foto (setelah bayar / masukkan kode), pilih foto favorit, dan edit (tukar posisi,
+zoom & geser, stiker, pilih frame). Tombolnya baru bisa ditekan setelah 5 detik ("Baca dulu · 5").
+Atur di Setting → Tampilan: "Panduan muncul sendiri" dan "Waktu baca panduan" (detik).
+
 Gambar panduan bisa diganti tanpa build ulang: taruh `guide\<nama>.png` (atau `.svg`, rasio 4:3)
 di folder aplikasi. Nama: `paket`, `data`, `bayar`, `kode`, `foto`, `pilih`, `frame`, `selesai`.
+Gambar ubin panduan singkat: `guide\tip_<nama>.png`, nama: `sticker`, `start`, `countdown`, `retry`,
+`poses`, `tapnum`, `reset`, `next`, `swap`, `zoom`, `addsticker`, `chooseframe`.
 
 ## Log
 
