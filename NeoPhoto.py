@@ -2594,6 +2594,20 @@ def cleanup_local_storage(local_days, logs_days):
     return removed
 
 
+def _drive_serial(fn):
+    """One Drive call at a time per uploader: the Google client's HTTP connection
+    is not thread-safe, and two threads sharing it (e.g. the session upload and
+    the stats upload) get each other's answers (a folder id that is a file ->
+    parentNotAFolder)."""
+    from functools import wraps
+
+    @wraps(fn)
+    def run(self, *a, **k):
+        with self._call_lock:
+            return fn(self, *a, **k)
+    return run
+
+
 class GDriveUploader:
     """Google Drive uploads with the saved login (oauth_token.json). The browser
     sign-in only opens when asked (interactive=True: Menu Admin > Login Google
@@ -2618,6 +2632,7 @@ class GDriveUploader:
         self._error              = None
         self.interactive         = interactive
         self.last_error          = None
+        self._call_lock          = threading.RLock()
 
     def _ensure_service(self):
         if self._service is not None or self._error is not None:
@@ -2711,6 +2726,7 @@ class GDriveUploader:
             self._parents[want] = got
             return got
 
+    @_drive_serial
     def account(self):
         """Email of the signed-in Google account (or "")."""
         self._ensure_service()
@@ -2722,6 +2738,7 @@ class GDriveUploader:
         except Exception:
             return ""
 
+    @_drive_serial
     def upload_file(self, local_path, remote_name=None, make_public=True, parent_id=None):
         self._ensure_service()
         if self._service is None:
@@ -2759,6 +2776,7 @@ class GDriveUploader:
         status = getattr(getattr(e, "resp", None), "status", None)
         return str(status) in ("429", "500", "502", "503", "504")
 
+    @_drive_serial
     def create_folder(self, name, parent_id=None, make_public=True):
         self._ensure_service()
         if self._service is None:
@@ -2771,11 +2789,15 @@ class GDriveUploader:
                     "parents":  [parent_id or self._parent()],
                 }
                 f = self._service.files().create(
-                    body=metadata, fields="id, webViewLink",
+                    body=metadata, fields="id, webViewLink, mimeType",
                     supportsAllDrives=True,
                 ).execute()
                 fid = f.get("id")
                 if not fid:
+                    return None
+                if f.get("mimeType", metadata["mimeType"]) != metadata["mimeType"]:
+                    LOG.error(f"[GDRIVE] create_folder {name}: Drive answered with a "
+                              f"{f.get('mimeType')} ({fid}), not a folder")
                     return None
                 if make_public:
                     self._make_public(fid)
@@ -2792,6 +2814,7 @@ class GDriveUploader:
                                    else f"gagal membuat folder Drive: {e}")
                 return None
 
+    @_drive_serial
     def delete_old_session_folders(self, older_than_days, permanent=True):
         """Remove session folders this app created in the event folder that are
         older than N days. Only folders named like a session
@@ -2857,6 +2880,7 @@ class GDriveUploader:
         files = res.get("files") or []
         return files[0] if files else None
 
+    @_drive_serial
     def read_json(self, name):
         """A JSON file the app saved in its Drive folder, or None (raises on Drive errors)."""
         self._ensure_service()
@@ -2868,6 +2892,7 @@ class GDriveUploader:
         data = self._service.files().get_media(fileId=f["id"]).execute()
         return json.loads(data.decode("utf-8-sig"))
 
+    @_drive_serial
     def write_json(self, name, obj):
         """Create or replace a JSON file in the app's Drive folder (not public)."""
         self._ensure_service()
@@ -2883,6 +2908,7 @@ class GDriveUploader:
             self._service.files().create(body={"name": name, "parents": [self._parent()]},
                                          media_body=media, fields="id").execute()
 
+    @_drive_serial
     def download(self, file_id, dest, progress=None):
         """Download a file of the app's Drive folder to dest; progress(fraction)."""
         self._ensure_service()
