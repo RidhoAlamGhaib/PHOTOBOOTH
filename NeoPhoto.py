@@ -6491,22 +6491,19 @@ class MainWindow(QMainWindow):
             if not slot.isVisible():
                 continue
             kind = "frame" if idx < N else "spare"
-            keep = self.pick_keep if self.pick_keep > 0 else len(self.pick_pool)
             slot.setStyleSheet(self._fp_slot_style(kind))
             slot.sel_ring.setGeometry(0, 0, slot.width(), slot.height())
             slot.sel_ring.setVisible(idx == sel)
             slot.sel_ring.raise_()
             b = slot.badge
-            if idx < N:
-                b.setText(str(idx + 1))
-                b.setStyleSheet(f"background: {COLORS['pink']}; color: white; font-size: 16px; "
-                                f"font-weight: 900; border-radius: 15px; border: 2px solid white;")
-                b.resize(30, 30)
-            else:
-                b.setText("favorit" if idx < keep else "cadangan")
-                b.setStyleSheet(f"background: white; color: {COLORS['ink_soft']}; font-size: 12px; "
-                                f"font-weight: 800; border-radius: 11px; border: 1px solid {COLORS['pink_soft']};")
-                b.resize(84, 22)
+            if idx >= N:                     # below the frame photos: no label
+                b.hide()
+                continue
+            b.setText(str(idx + 1))
+            b.setStyleSheet(f"background: {COLORS['pink']}; color: white; font-size: 16px; "
+                            f"font-weight: 900; border-radius: 15px; border: 2px solid white;")
+            b.resize(30, 30)
+            b.show()
             b.move(6, 6)
             b.raise_()
 
