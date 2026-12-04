@@ -159,25 +159,84 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def write_swap_script(app_dir, new_exe, pid, exe_name="NeoPhoto.exe"):
-    """A .bat that waits for the running app (pid) to close, keeps the old exe as
-    <name>.prev.exe, puts the new one in place and starts it. Returns its path."""
+def write_swap_script(app_dir, new_exe, pids, exe_name="NeoPhoto.exe", version=""):
+    """A .bat that waits for the running app to end (pids: the app and, for a
+    one-file exe, its launcher), keeps the old exe as _update/<name>.prev.exe,
+    puts the new one in place and starts it. Every step goes to
+    _update/update.log; _update/result.txt says "ok <version>" or why it failed.
+
+    Runs without a console (detached), so it waits with ping: "timeout" quits
+    at once there. The exe is replaced in a retry loop, because Windows keeps
+    it locked for a few seconds after the app closes (the one-file launcher
+    deletes its temp folder first). A process still there after ~25 s is
+    ended with taskkill (not /T: that would end this script too). Returns the .bat path."""
     app_dir = Path(app_dir)
-    bat = app_dir / "_update" / "apply_update.bat"
-    bat.parent.mkdir(parents=True, exist_ok=True)
+    upd = app_dir / "_update"
+    bat = upd / "apply_update.bat"
+    upd.mkdir(parents=True, exist_ok=True)
     exe = app_dir / exe_name
-    prev = app_dir / "_update" / (Path(exe_name).stem + ".prev.exe")
+    prev = upd / (Path(exe_name).stem + ".prev.exe")
+    log = upd / "update.log"
+    result = upd / "result.txt"
+    if isinstance(pids, int):
+        pids = [pids]
+    pids = [int(p) for p in pids if p]
+    sleep = "ping -n 2 127.0.0.1 >nul"
     lines = [
         "@echo off",
-        "setlocal",
+        "setlocal EnableDelayedExpansion",
         f'cd /d "{app_dir}"',
-        ":wait",
-        f'tasklist /FI "PID eq {int(pid)}" 2>nul | find " {int(pid)} " >nul && (timeout /t 1 /nobreak >nul & goto wait)',
-        "timeout /t 1 /nobreak >nul",
-        f'copy /Y "{exe}" "{prev}" >nul',
-        f'copy /Y "{new_exe}" "{exe}" >nul || (copy /Y "{prev}" "{exe}" >nul & echo update gagal >> "_update\\update.log")',
+        f'set "LOG={log}"',
+        f'echo.>> "%LOG%"',
+        f'echo [%date% %time%] update to {version or "?"}: waiting for the app to close>> "%LOG%"',
+        f'del /q "{result}" 2>nul',
+    ]
+    for pid in pids:
+        lines += [
+            "set /a n=0",
+            f":wait{pid}",
+            f'tasklist /FI "PID eq {pid}" /NH 2>nul | find " {pid} " >nul || goto gone{pid}',
+            "set /a n+=1",
+            f'if !n! GEQ 25 (echo [%time%] pid {pid} still running, ending it>> "%LOG%" '
+            f'& taskkill /F /PID {pid} >nul 2>&1)',
+            f"if !n! GEQ 40 goto gone{pid}",
+            sleep,
+            f"goto wait{pid}",
+            f":gone{pid}",
+        ]
+    lines += [
+        f'copy /Y "{exe}" "{prev}" >nul 2>&1',
+        "set /a n=0",
+        ":swap",
+        f'copy /Y "{new_exe}" "{exe}" >nul 2>&1 && goto swapped',
+        "set /a n+=1",
+        'if !n! GEQ 60 goto failed',
+        sleep,
+        "goto swap",
+        ":swapped",
+        f'echo [%date% %time%] NeoPhoto.exe replaced after !n! retries>> "%LOG%"',
+        f'> "{result}" echo ok {version}',
+        "goto start",
+        ":failed",
+        f'echo [%date% %time%] update gagal: NeoPhoto.exe masih dikunci, versi lama dipakai lagi>> "%LOG%"',
+        f'> "{result}" echo gagal: NeoPhoto.exe masih dikunci (antivirus / aplikasi belum tertutup)',
+        ":start",
+        sleep,
         f'start "" "{exe}"',
+        f'echo [%date% %time%] started NeoPhoto.exe>> "%LOG%"',
         "endlocal",
     ]
     bat.write_text("\r\n".join(lines) + "\r\n", encoding="ascii", errors="replace")
     return bat
+
+
+def read_update_result(app_dir):
+    """Result of the last update ("ok <version>" / "gagal: ...") once, then
+    the file is removed. "" when there was no update."""
+    path = Path(app_dir) / "_update" / "result.txt"
+    try:
+        text = path.read_text(encoding="ascii", errors="replace").strip()
+        path.unlink()
+        return text
+    except OSError:
+        return ""

@@ -87,6 +87,13 @@ menutup aplikasi, mengganti `NeoPhoto.exe`, lalu membuka lagi. Exe lama disimpan
 `_update\NeoPhoto.prev.exe`; untuk kembali ke versi lama, tutup aplikasi lalu copy file itu
 menjadi `NeoPhoto.exe`.
 
+`APP_VERSION` harus sama dengan versi yang dipublish (tool menolak kalau beda), supaya mesin
+tidak menawarkan update yang sama terus.
+
+Kalau update gagal, mesin membuka versi lama lagi dan memberi tahu "Update gagal". Detail tiap
+langkah ada di `_update\update.log`. Cara manual: tutup aplikasi, copy
+`_update\new\NeoPhoto.exe` (sudah ter-download) menimpa `NeoPhoto.exe`, buka lagi.
+
 Yang ikut diganti hanya `NeoPhoto.exe`. `config.json`, token, frame, foto, dan log tidak
 disentuh. File lain (model, sticker, foto bareng) tetap dikirim manual kalau berubah.
 

@@ -68,7 +68,7 @@ def app_folder(svc, folder_id):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--exe", default=str(ROOT / "dist" / "NeoPhoto" / "NeoPhoto.exe"))
-    ap.add_argument("--version", default=None, help="default: APP_VERSION in NeoPhoto.py")
+    ap.add_argument("--version", default=None, help="must equal APP_VERSION in NeoPhoto.py (checked)")
     ap.add_argument("--notes", default="", help="short text shown on the booth before updating")
     ap.add_argument("--config", default=str(ROOT / "config.json"), help="for gdrive.folder_id")
     ap.add_argument("--client-secret", default=str(ROOT / "client_secret.json"))
@@ -78,7 +78,13 @@ def main():
     exe = Path(a.exe)
     if not exe.exists():
         sys.exit(f"{exe} not found: run build.bat first")
-    version = a.version or app_version()
+    version = app_version()
+    if a.version and a.version != version:
+        sys.exit(f"--version {a.version} but APP_VERSION in NeoPhoto.py is {version}: the booths compare "
+                 f"with the version inside the exe, so set APP_VERSION = \"{a.version}\", run build.bat, "
+                 f"then publish again")
+    if exe.stat().st_mtime < (ROOT / "NeoPhoto.py").stat().st_mtime:
+        sys.exit(f"{exe} is older than NeoPhoto.py: run build.bat first (the exe must carry APP_VERSION {version})")
     folder_id = ""
     try:
         folder_id = (json.loads(Path(a.config).read_text(encoding="utf-8-sig")).get("gdrive") or {}).get("folder_id", "")

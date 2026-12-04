@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.2"
+APP_VERSION = "2026.12.3"
 
 # --- CONFIG ---
 def _resolve_base_dir():
@@ -3521,6 +3521,7 @@ class MainWindow(QMainWindow):
         self._cleanup_timer.timeout.connect(self._run_cleanup)
         self._cleanup_timer.start()
         QTimer.singleShot(20000, self._run_cleanup)
+        QTimer.singleShot(1500, self._report_update_result)
         # Face model for stickers / beauty: load it in the background now.
         QTimer.singleShot(3000, lambda: threading.Thread(target=beauty.warm_up, daemon=True).start())
         # Website connection: hidden browser (BOOTH_SITE_URL) or plain HTTPS (SESSIONS_URL).
@@ -10772,6 +10773,27 @@ class MainWindow(QMainWindow):
             self._ui(ask)
         threading.Thread(target=work, daemon=True).start()
 
+    def _report_update_result(self):
+        """After an update restart: log the result; tell the staff when it failed."""
+        if not getattr(sys, "frozen", False):
+            return
+        res = remote_sync.read_update_result(BASE_DIR)
+        if not res:
+            return
+        if res.startswith("ok"):
+            want = res[2:].strip()
+            if want and want != APP_VERSION:
+                LOG.warning(f"[UPDATE] exe replaced, but this exe says {APP_VERSION}, update.json says "
+                            f"{want}: raise APP_VERSION before building, or it is offered again")
+            else:
+                LOG.info(f"[UPDATE] now running {APP_VERSION}")
+            return
+        LOG.error(f"[UPDATE] {res} (details: _update\\update.log)")
+        self._show_popup(self.stack.widget(self.SCREEN_HOME), "Update gagal",
+                         "Versi lama dibuka lagi. " + res.split(":", 1)[-1].strip() +
+                         ". Coba Update Aplikasi sekali lagi; kalau tetap gagal, kirim file "
+                         "_update\\update.log.")
+
     def _app_update_install(self, up, info):
         home = self.stack.widget(self.SCREEN_HOME)
         self._show_popup(home, "Update aplikasi", "Mengunduh update…")
@@ -10807,7 +10829,12 @@ class MainWindow(QMainWindow):
                         raise ValueError("tidak ada file .exe di dalam update")
                     with z.open(member) as src, open(new_exe, "wb") as dst:
                         shutil.copyfileobj(src, dst)
-                bat = remote_sync.write_swap_script(BASE_DIR, new_exe, _o.getpid(), exe_name)
+                pids = [_o.getpid()]
+                mei = getattr(sys, "_MEIPASS", "")
+                if mei and Path(mei).resolve() != Path(sys.executable).resolve().parent:
+                    pids.append(_o.getppid())   # one-file exe: its launcher holds the .exe too
+                bat = remote_sync.write_swap_script(BASE_DIR, new_exe, pids, exe_name,
+                                                    str(info.get("version") or ""))
             except Exception as e:
                 LOG.error(f"[UPDATE] failed: {e}")
                 shown["done"] = True
@@ -10819,7 +10846,22 @@ class MainWindow(QMainWindow):
                 import subprocess
                 LOG.info(f"[UPDATE] {APP_VERSION} -> {info.get('version')}: restarting")
                 flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(BASE_DIR), creationflags=flags, close_fds=True)
+                try:
+                    # Out of any job object, so closing the app can't end the script.
+                    subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(BASE_DIR), close_fds=True,
+                                     creationflags=flags | 0x01000000)   # CREATE_BREAKAWAY_FROM_JOB
+                except OSError:
+                    subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(BASE_DIR), creationflags=flags,
+                                     close_fds=True)
+                for h in LOG.handlers:
+                    try:
+                        h.flush()
+                    except Exception:
+                        pass
+                # The script waits for this process: never let a stuck thread keep it alive.
+                t = threading.Timer(12.0, lambda: _o._exit(0))
+                t.daemon = True
+                t.start()
                 self.close()
             self._ui(go)
         threading.Thread(target=work, daemon=True).start()
