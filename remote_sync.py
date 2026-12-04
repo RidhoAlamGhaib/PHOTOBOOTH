@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -37,7 +38,8 @@ def list_public_folder(folder_id, api_key, timeout=20):
     out, token = [], None
     while True:
         params = {"q": f"'{folder_id}' in parents and trashed = false", "key": api_key,
-                  "fields": "nextPageToken, files(id, name, mimeType, md5Checksum, size)",
+                  "fields": "nextPageToken, files(id, name, mimeType, md5Checksum, size, "
+                            "copyRequiresWriterPermission)",
                   "pageSize": "1000", "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"}
         if token:
             params["pageToken"] = token
@@ -48,6 +50,41 @@ def list_public_folder(folder_id, api_key, timeout=20):
             return out
 
 
+# Google's reason for a refused download -> what to change in Drive.
+_DOWNLOAD_HINTS = {
+    "cannotDownloadFile": "download dimatikan untuk file ini. Di Drive: klik kanan file > Bagikan > "
+                          "ikon gerigi > centang 'Pelihat dan pemberi komentar dapat melihat opsi "
+                          "untuk mendownload'",
+    "insufficientFilePermissions": "file ini tidak ikut terbuka untuk publik. Di Drive: klik kanan "
+                                   "file > Bagikan > Akses umum > 'Siapa saja yang memiliki link'",
+    "downloadQuotaExceeded": "batas download Google untuk file ini sedang habis, dicoba lagi nanti",
+    "rateLimitExceeded": "terlalu banyak permintaan ke Google, dicoba lagi nanti",
+    "userRateLimitExceeded": "terlalu banyak permintaan ke Google, dicoba lagi nanti",
+    "forbidden": "Google menolak download file ini (cek berbagi file di Drive)",
+}
+
+
+class DownloadRefused(Exception):
+    """A download Google refused, with its reason and a hint for Drive."""
+
+    def __init__(self, status, reason, message):
+        self.status, self.reason = status, reason
+        hint = _DOWNLOAD_HINTS.get(reason, "")
+        super().__init__(f"HTTP {status} {reason or ''}: {hint or message}".strip())
+
+
+def _refused(e):
+    """urllib HTTPError -> DownloadRefused carrying Google's error reason."""
+    reason, message = "", str(e)
+    try:
+        err = json.loads(e.read().decode("utf-8", "replace")).get("error") or {}
+        message = err.get("message") or message
+        reason = ((err.get("errors") or [{}])[0] or {}).get("reason") or ""
+    except Exception:
+        pass
+    return DownloadRefused(e.code, reason, message)
+
+
 def download_public_file(file_id, api_key, dest, timeout=60):
     """Download a public Drive file to dest (written to a temp file, then moved)."""
     url = f"{DRIVE_API}/{urllib.parse.quote(file_id)}?alt=media&key={urllib.parse.quote(api_key)}"
@@ -55,13 +92,16 @@ def download_public_file(file_id, api_key, dest, timeout=60):
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(dest.parent), suffix=".part")
     try:
-        with os.fdopen(fd, "wb") as f, urllib.request.urlopen(
-                urllib.request.Request(url, headers={"User-Agent": "NeoPhoto"}), timeout=timeout) as r:
-            while True:
-                chunk = r.read(1 << 16)
-                if not chunk:
-                    break
-                f.write(chunk)
+        try:
+            with os.fdopen(fd, "wb") as f, urllib.request.urlopen(
+                    urllib.request.Request(url, headers={"User-Agent": "NeoPhoto"}), timeout=timeout) as r:
+                while True:
+                    chunk = r.read(1 << 16)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+        except urllib.error.HTTPError as e:
+            raise _refused(e) from None
         os.replace(tmp, dest)
     finally:
         if os.path.exists(tmp):
@@ -108,6 +148,11 @@ def sync_frames(folder_id, api_key, frames_root):
             dest = frames_root / name / fname
             md5 = f.get("md5Checksum") or f.get("id")
             if (dest.exists() and manifest.get(rel) == md5) or manifest.get(rel) == "bad:" + md5:
+                continue
+            if f.get("copyRequiresWriterPermission"):
+                msg = f"{rel}: {_DOWNLOAD_HINTS['cannotDownloadFile']}"
+                res["errors"].append(msg)
+                LOG.warning(f"[FRAMES] {msg}")
                 continue
             try:
                 existed = dest.exists()

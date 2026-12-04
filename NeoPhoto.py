@@ -10658,6 +10658,10 @@ class MainWindow(QMainWindow):
                     if r["errors"]:
                         line += f", {len(r['errors'])} gagal"
                     lines.append(line)
+                    for err in r["errors"][:3]:
+                        lines.append(f"  \u2022 {err}")
+                    if len(r["errors"]) > 3:
+                        lines.append(f"  \u2022 \u2026 dan {len(r['errors']) - 3} lagi (lihat log)")
                 except Exception as e:
                     lines.append(f"Frame gagal: {e}")
             else:
