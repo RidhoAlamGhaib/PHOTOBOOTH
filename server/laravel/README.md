@@ -20,7 +20,8 @@ BigRoom 4 / 6 Photos (product 11 / 12) print 2 sheets at least: `services.booth.
 `GET /dashboard/export-code-usage?period=daily|weekly|monthly|all&outlet=Soho` (admin, superadmin,
 marketing): CSV for Excel, one row per code used: Dipakai, Kode, Order, Produk, Lembar (pesanan),
 Outlet, Mesin, Layout, Frame dipilih, Foto diambil, Lembar dicetak, Selesai, Folder soft file.
-Columns: `php artisan migrate`, or `server/booth-api/migration_005_coupon_usage.sql` by hand.
+Columns: `php artisan migrate`, or by hand in phpMyAdmin: `server/booth-api/migration_006_website_des2026.sql`
+(BCA QRIS table, `order_items.code` index and these columns in one go; MariaDB and MySQL; safe to run twice).
 
 All use the page's CSRF token plus the `X-Api-Key` header.
 
