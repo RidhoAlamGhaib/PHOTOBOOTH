@@ -7127,10 +7127,10 @@ class MainWindow(QMainWindow):
     def _report_coupon_done(self, coupon):
         """Tell the website how a coupon code was used (for the code-usage export):
         machine, outlet, layout, frame picked, photos taken, sheets printed, folder."""
+        code = coupon.get("code")
         lay = getattr(self, "_pending_layout", None) or {}
         overlay = getattr(self, "overlay_path", None)
         frame = f"{Path(overlay).parent.name}/{Path(overlay).stem}" if overlay else ""
-        code = coupon.get("code")
         payload = {
             "code": code, "item_id": coupon.get("item_id"),
             "machine": str(CONFIG.get("booth_name", "") or ""),
@@ -7141,10 +7141,18 @@ class MainWindow(QMainWindow):
             "prints": int(getattr(self, "_pending_copies", 1) or 1),
             "folder_url": getattr(self, "_pending_folder_url", None) or "",
         }
+        self._send_coupon_done(code, payload, 1)
+
+    def _send_coupon_done(self, code, payload, attempt):
+        """POST /booth/coupon/done; a failed try is sent again (4 tries, 30/60/90 s apart)."""
+        frame = payload.get("frame", "")
 
         def _done(st, data, err):
             if err or not (200 <= int(st or 0) < 300):
-                LOG.warning(f"[COUPON] {code}: usage report failed ({st}): {err or data}")
+                LOG.warning(f"[COUPON] {code}: usage report failed ({st}), try {attempt}/4: {err or data}")
+                if attempt < 4 and int(st or 0) not in (401, 404, 422):
+                    QTimer.singleShot(30000 * attempt, lambda: self.web_bridge is not None and
+                                      self._send_coupon_done(code, payload, attempt + 1))
             elif isinstance(data, dict) and data.get("saved") is False:
                 LOG.warning(f"[COUPON] {code}: usage not saved (website migration not run yet)")
             else:
@@ -9908,6 +9916,9 @@ class MainWindow(QMainWindow):
                 "shots_total": len(getattr(self, "_pending_all_shots", []) or []),
                 "picked": [i + 1 for i in (getattr(self, "_pending_picked", []) or [])],
                 "copies": getattr(self, "_pending_copies", 1),
+                "coupon": (getattr(self, "_pending_coupon", None) or {}).get("code"),
+                "frame": (f"{Path(self.overlay_path).parent.name}/{Path(self.overlay_path).stem}"
+                          if getattr(self, "overlay_path", None) else ""),
                 "payment": getattr(self, "_payment_info", None),
                 "payment_bonus": getattr(self, "_bonus_payment_info", None),
                 "payment_extras": getattr(self, "_extras_payment_info", None),
