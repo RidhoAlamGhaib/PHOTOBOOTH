@@ -167,13 +167,13 @@ _FALLBACK_DEFAULTS = {
     # Bonus shots on top of the layout's poses. Guest shoots poses+extra,
     # then picks which ones go into the frame. 0 = no picking step.
     "extra_shots":             2,
-    # Every shot (retakes + bonus) saved locally as its own JPG; the photos
-    # picked on the pick screen are uploaded to the session's Drive folder
-    # (subfolder "foto-individu"), or every shot with "upload_all".
+    # Every shot (retakes + bonus) saved locally as its own JPG and uploaded
+    # to the session's Drive folder (subfolder "foto-individu"); with
+    # "upload_all": false only the photos the customer picked are uploaded.
     "individual_photos": {
         "save":          True,
         "upload":        True,
-        "upload_all":    False,
+        "upload_all":    True,
         # Frame screen lists every shot of the session (picks first), so a
         # photo not picked can still be swapped into the frame.
         "edit_all_photos": True,
@@ -454,6 +454,38 @@ def _deep_merge(dst, src):
             dst[k] = v
     return dst
 
+def _add_missing(dst, defaults):
+    """Copy the keys of defaults that dst lacks (at any depth) into dst;
+    values already in dst are never changed. True when something was added."""
+    added = False
+    for k, v in defaults.items():
+        if k not in dst:
+            dst[k] = json.loads(json.dumps(v))
+            added = True
+        elif isinstance(v, dict) and isinstance(dst[k], dict) and v:
+            added = _add_missing(dst[k], v) or added
+    return added
+
+
+def _fill_config_file(cfg_file, user_cfg):
+    """New settings of this version written into config.json with their
+    default values, so the file shows every setting (the values already in
+    the file stay as they are). Keeps config.json.bak; never fatal."""
+    import os, shutil
+    try:
+        if not _add_missing(user_cfg, _FALLBACK_DEFAULTS):
+            return
+        shutil.copyfile(cfg_file, cfg_file.with_name(cfg_file.name + ".bak"))
+        tmp = cfg_file.with_name(cfg_file.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(user_cfg, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, cfg_file)
+        _cfg_print(f"[CONFIG] added new settings with their defaults to {cfg_file}")
+    except Exception as e:
+        _cfg_print(f"[CONFIG] could not add new settings to {cfg_file}: {e}")
+
+
 def _resolve_config_path():
     import os
     for i, a in enumerate(sys.argv[1:], start=1):
@@ -491,6 +523,8 @@ def _load_app_config():
                 user_cfg = json.load(f)
             _deep_merge(cfg, user_cfg)
             _cfg_print(f"[CONFIG] OK loaded from {cfg_file}")
+            if isinstance(user_cfg, dict):
+                _fill_config_file(cfg_file, user_cfg)
         except Exception as e:
             _cfg_print(f"[CONFIG] FAILED to read {cfg_file}: {e}")
     else:
@@ -9758,7 +9792,7 @@ class MainWindow(QMainWindow):
             shot_stickers = []
         retouch = _beauty_level() if getattr(self, "_pending_beauty", False) else 0.0
         quality = int(icfg.get("jpeg_quality", 95))
-        upload_all = bool(icfg.get("upload_all", False))
+        upload_all = bool(icfg.get("upload_all", True))
         out_dir = SAVE_DIR / f"SESSION_{ts}"
 
         def _work():

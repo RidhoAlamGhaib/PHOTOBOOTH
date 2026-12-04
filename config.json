@@ -10,7 +10,9 @@
     "save": true,
     "upload": true,
     "apply_filter": true,
-    "jpeg_quality": 100
+    "jpeg_quality": 100,
+    "upload_all": true,
+    "edit_all_photos": true
   },
   "true_color": true,
   "beautify_strength": 0.01,
@@ -26,7 +28,8 @@
     "canon_max_long_side": 3000,
     "canon_use_af": true,
     "canon_fail_timeout_s": 30,
-    "match_liveview_color": true
+    "match_liveview_color": true,
+    "skin_tone_fix": true
   },
   "camera_index": null,
   "pricing": {
@@ -126,12 +129,14 @@
   "payment": {
     "mode": "qris",
     "qris_provider": "midtrans",
-    "coupon_start_minutes": 5
+    "coupon_start_minutes": 5,
+    "bca_terminal_id": ""
   },
   "booth_name": "NEO-01",
   "outlet": "",
   "admin": {
-    "exit_password": "1234"
+    "exit_password": "1234",
+    "super_password": ""
   },
   "customer_form": {
     "enabled": true,
@@ -152,6 +157,59 @@
     "studio_name": "NEO PHOTO STUDIO",
     "app_title": "Photobooth Ceria",
     "tagline": "Abadikan momen seru kamu — empat foto, satu memori.",
-    "start_button": "Mulai Sesi  →"
+    "start_button": "Mulai Sesi  →",
+    "backgrounds": {
+      "home": "",
+      "capture": "",
+      "payment": "",
+      "edit": "",
+      "print": ""
+    },
+    "background_image": ""
+  },
+  "remote": {
+    "frames_folder_id": "",
+    "drive_api_key": "",
+    "sync_minutes": 30
+  },
+  "product_overrides": {},
+  "capture": {
+    "full_frame": true,
+    "ready_seconds": 60,
+    "mode": "normal",
+    "continuous_countdown": 5,
+    "continuous_preview": 1.5,
+    "remote": false,
+    "remote_max_photos": 20,
+    "remote_countdown": 5,
+    "remote_idle_minutes": 15
+  },
+  "session_timer": {
+    "photo_minutes": 5,
+    "frame_minutes": 3,
+    "extend_minutes": 1,
+    "max_extends": 1
+  },
+  "foto_bareng": {
+    "enabled": true
+  },
+  "stickers": {
+    "enabled": true,
+    "live": true,
+    "video": true,
+    "soft_file": true
+  },
+  "beauty": {
+    "enabled": true,
+    "intensity": 0.6,
+    "live": true
+  },
+  "filters": {
+    "extra_effects": false
+  },
+  "guide": {
+    "enabled": true,
+    "auto": true,
+    "read_seconds": 5
   }
 }
