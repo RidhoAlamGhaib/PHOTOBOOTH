@@ -345,6 +345,9 @@ _FALLBACK_DEFAULTS = {
     "session_timer": {
         "photo_minutes": 5,
         "frame_minutes": 3,
+        # With 1 minute left the guest sees a notice and "+ 1 menit" next to the clock.
+        "extend_minutes": 1,   # 0 = no extra time on offer
+        "max_extends": 1,      # times per part (photo / pick + frame)
     },
     # Face stickers (stickers/ folder): picked on the live view, kept per photo;
     # on the frame screen guests add extra stickers anywhere on the print.
@@ -565,6 +568,8 @@ SETTINGS_SPEC = [
     ("Sesi foto", [
         ("session_timer.photo_minutes", "Batas waktu sesi foto (menit, 0 = tanpa batas)", "int", None),
         ("session_timer.frame_minutes", "Batas waktu pilih foto & frame (menit, 0 = tanpa batas)", "int", None),
+        ("session_timer.extend_minutes", "Tambah waktu saat sisa 1 menit (menit, 0 = tidak ada)", "int", None),
+        ("session_timer.max_extends", "Maks. tambah waktu per bagian (foto / pilih & frame)", "int", None),
         ("countdown_seconds", "Hitung mundur (detik)", "int", None),
         ("camera_warmup_seconds", "Persiapan kamera (detik)", "int", None),
         ("capture.mode", "Mode foto", "choice",
@@ -4437,7 +4442,12 @@ class MainWindow(QMainWindow):
         self.countdown_label.setStyleSheet(f"color: white; background: transparent; font-weight: 700; "
                                            f"font-family: '{FONT_MONO}';")
         self.countdown_label.hide()
-        self._add_shadow(self.countdown_label, blur=40, y_offset=4, alpha=180)
+        # No card behind the number: a soft dark shadow keeps it readable on a light backdrop.
+        cd_shadow = QGraphicsDropShadowEffect(self.countdown_label)
+        cd_shadow.setBlurRadius(42)
+        cd_shadow.setOffset(0, 4)
+        cd_shadow.setColor(QColor(26, 25, 24, 215))
+        self.countdown_label.setGraphicsEffect(cd_shadow)
         self.ready_banner = QLabel("Siap-siap ya!", self.preview_container)
         self.ready_banner.setAlignment(Qt.AlignCenter)
         self.ready_banner.setStyleSheet(f"""
@@ -6158,9 +6168,8 @@ class MainWindow(QMainWindow):
         cd_h = int(min(pc_w, pc_h) * 0.45)
         cd_w = max(cd_h, int(pc_w * 0.55))
         cd_font = max(60, int(cd_h * 0.78))
-        # Dark see-through card behind the number: readable on a white backdrop too.
-        self.countdown_label.setStyleSheet(f"color: white; background: rgba(26, 25, 24, 115); "
-                                           f"border-radius: 28px; font-weight: 700; "
+        # No card behind the number (its shadow is set once at build).
+        self.countdown_label.setStyleSheet(f"color: white; background: transparent; font-weight: 700; "
                                            f"font-family: '{FONT_MONO}'; font-size: {cd_font}px;")
         self.countdown_label.setFixedSize(cd_w, cd_h)
         self.countdown_label.setGeometry((pc_w - cd_w) // 2, (pc_h - cd_h) // 2, cd_w, cd_h)
@@ -7692,13 +7701,14 @@ class MainWindow(QMainWindow):
         secs = _session_limit("photo_minutes" if phase == "photo" else "frame_minutes")
         self._phase_timer.stop()
         self._phase_paused = False
-        for lbl in self._phase_labels.values():
-            lbl.hide()
+        self._hide_phase_widgets()
         if secs <= 0:
             self._phase = None
             return
         self._phase = phase
         self._phase_left = secs
+        self._phase_extends = 0
+        self._phase_warned = secs <= 60          # a short part gets no "1 minute left" notice
         LOG.info(f"[TIMER] {phase}: {secs // 60}:{secs % 60:02d}")
         self._phase_timer.start()
         QTimer.singleShot(0, self._show_phase_left)
@@ -7706,8 +7716,65 @@ class MainWindow(QMainWindow):
     def _stop_phase(self):
         self._phase = None
         self._phase_timer.stop()
-        for lbl in self._phase_labels.values():
-            lbl.hide()
+        self._hide_phase_widgets()
+
+    def _hide_phase_widgets(self):
+        for d in (self._phase_labels, self.__dict__.setdefault("_phase_ext_btns", {})):
+            for w_ in d.values():
+                w_.hide()
+        toast = getattr(self, "_phase_toast", None)
+        if toast is not None:
+            toast.hide()
+
+    def _extend_offer(self):
+        """(seconds one tap adds, taps left) for the running part."""
+        t = CONFIG.get("session_timer", {}) or {}
+        try:
+            secs = int(round(float(t.get("extend_minutes", 1) or 0) * 60))
+            most = int(t.get("max_extends", 1) or 0)
+        except (TypeError, ValueError):
+            secs, most = 60, 1
+        left = max(0, most - getattr(self, "_phase_extends", 0))
+        return (secs, left) if secs > 0 else (0, 0)
+
+    def _extend_phase(self):
+        add, left = self._extend_offer()
+        if self._phase is None or add <= 0 or left <= 0 or self._phase_left <= 0:
+            return
+        self._phase_left += add
+        self._phase_extends = getattr(self, "_phase_extends", 0) + 1
+        LOG.info(f"[TIMER] {self._phase}: +{add}s by the guest ({self._phase_extends}x)")
+        self._show_phase_toast(f"+{add // 60 if add % 60 == 0 else add} "
+                               f"{'menit' if add % 60 == 0 else 'detik'} ditambahkan", "")
+        self._show_phase_left()
+
+    def _show_phase_toast(self, title, sub):
+        """A notice at the top of the screen for a few seconds (taps go through it)."""
+        screen = self._phase_screen()
+        if screen is None:
+            return
+        toast = getattr(self, "_phase_toast", None)
+        if toast is None:
+            toast = QLabel()
+            toast.setAlignment(Qt.AlignCenter)
+            toast.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            toast.setTextFormat(Qt.RichText)
+            self._phase_toast = toast
+        if toast.parent() is not screen:
+            toast.setParent(screen)
+        toast.setText(f"<div style='font-size:32px; font-weight:800;'>{title}</div>"
+                      + (f"<div style='font-size:22px; font-weight:600; margin-top:4px;'>{sub}</div>"
+                         if sub else ""))
+        toast.setStyleSheet(f"background: {COLORS['ink']}; color: {COLORS['cream']}; "
+                            f"border-radius: 24px; padding: 18px 40px;")
+        toast.adjustSize()
+        top = 110 if screen is self.capture_screen else 150
+        toast.move(max(0, (screen.width() - toast.width()) // 2), top)
+        toast.show()
+        toast.raise_()
+        self._phase_toast_token = getattr(self, "_phase_toast_token", 0) + 1
+        token = self._phase_toast_token
+        QTimer.singleShot(4500, lambda: token == getattr(self, "_phase_toast_token", 0) and toast.hide())
 
     def _phase_screen(self):
         """The screen the running phase shows its clock on, or None (paused / left)."""
@@ -7723,9 +7790,11 @@ class MainWindow(QMainWindow):
 
     def _show_phase_left(self):
         screen = self._phase_screen()
-        for key, lbl in self._phase_labels.items():
-            if screen is None or key != id(screen):
-                lbl.hide()
+        btns = self.__dict__.setdefault("_phase_ext_btns", {})
+        for d in (self._phase_labels, btns):
+            for key, w_ in d.items():
+                if screen is None or key != id(screen):
+                    w_.hide()
         if screen is None or self._phase is None:
             return
         lbl = self._phase_labels.get(id(screen))
@@ -7736,19 +7805,56 @@ class MainWindow(QMainWindow):
             self._phase_labels[id(screen)] = lbl
         m, s_ = divmod(max(0, self._phase_left), 60)
         what = "Sisa waktu foto" if self._phase == "photo" else "Sisa waktu"
-        low = self._phase_left <= 30
+        low = self._phase_left <= 60
         lbl.setText(f"\u23F1  {what}  {m}:{s_:02d}")
         lbl.setStyleSheet(
             f"background: {COLORS['danger'] if low else 'rgba(255,255,255,0.92)'}; "
             f"color: {'white' if low else COLORS['ink']}; border-radius: 22px; "
             f"font-size: 22px; font-weight: 800; padding: 6px 20px;")
         lbl.adjustSize()
-        if screen is self.capture_screen:          # top bar, right of REC; stickers sit below
+        right = screen is self.capture_screen
+        if right:                                  # top bar, right of REC; stickers sit below
             lbl.move(max(0, screen.width() - lbl.width() - 28), 18)
         else:                                      # top left: the right side has the buttons
             lbl.move(28, 24)
         lbl.show()
         lbl.raise_()
+        # One minute left: a notice once, and "+ 1 menit" beside the clock while on offer.
+        add, taps = self._extend_offer()
+        offer = add > 0 and taps > 0 and 0 < self._phase_left <= 60
+        if self._phase_left <= 60 and not getattr(self, "_phase_warned", True):
+            self._phase_warned = True
+            self._show_phase_toast("Waktu tinggal 1 menit",
+                                   "Butuh lebih? Tekan \u201c+ 1 menit\u201d di samping jam" if offer
+                                   else "Siap-siap selesai ya, Kak")
+        btn = btns.get(id(screen))
+        if not offer:
+            if btn is not None:
+                btn.hide()
+            return
+        if btn is None:
+            btn = QPushButton(screen)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setStyleSheet(f"""
+                QPushButton {{ background: {COLORS['pink']}; color: {COLORS['cream']};
+                               border: 2px solid {COLORS['cream']}; border-radius: 22px;
+                               font-size: 22px; font-weight: 800; padding: 0 22px; }}
+                QPushButton:pressed {{ background: {COLORS['pink_dk']}; }}""")
+            btn.clicked.connect(self._extend_phase)
+            btns[id(screen)] = btn
+        unit = f"{add // 60} menit" if add % 60 == 0 else f"{add} detik"
+        btn.setText(f"+ {unit}")
+        btn.adjustSize()
+        btn.setFixedHeight(lbl.height())
+        bw = max(btn.sizeHint().width(), 150)
+        btn.setFixedWidth(bw)
+        if right:
+            btn.move(max(0, lbl.x() - bw - 12), lbl.y())
+        else:
+            btn.move(lbl.x() + lbl.width() + 12, lbl.y())
+        btn.show()
+        btn.raise_()
 
     def _phase_tick(self):
         if self._phase is None:
