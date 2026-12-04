@@ -174,6 +174,9 @@ _FALLBACK_DEFAULTS = {
         "save":          True,
         "upload":        True,
         "upload_all":    False,
+        # Frame screen lists every shot of the session (picks first), so a
+        # photo not picked can still be swapped into the frame.
+        "edit_all_photos": True,
         "apply_filter":  True,
         "jpeg_quality":  95,
     },
@@ -603,6 +606,8 @@ SETTINGS_SPEC = [
         ("gdrive.event_name", "Nama event (folder Drive)", "text", None),
         ("individual_photos.upload_all", "Soft file: semua foto, termasuk yang tidak dipilih customer",
          "choice", [(False, "Hanya yang dipilih"), (True, "Semua foto")]),
+        ("individual_photos.edit_all_photos", "Halaman edit: foto yang bisa ditukar ke frame",
+         "choice", [(True, "Semua foto sesi"), (False, "Hanya yang dipilih")]),
     ]),
     ("Frame, produk & update", [
         ("remote.frames_folder_id", "ID folder frame di Google Drive (folder publik)", "text", None),
@@ -3417,7 +3422,8 @@ class MainWindow(QMainWindow):
         self.all_shots            = []   # every shot this session (kept + bonus)
         self.all_clips            = []
         self.picked_indices       = []   # all_shots index per layout pose
-        self.pick_pool            = []   # picked all_shots indices, frame order first
+        self.pick_pool            = []   # all_shots indices on the frame screen: frame, favorites, rest
+        self.pick_keep            = 0    # first pick_keep of pick_pool are the customer's picks
         self.retake_shots         = []   # (frame, clip, step) of takes replaced by a retake
         self.shot_labels          = []
         self.kept_shot_idx        = []
@@ -4589,30 +4595,7 @@ class MainWindow(QMainWindow):
         self.fp_slot_scroll.setWidget(self.fp_slot_host)
         enable_touch_scroll(self.fp_slot_scroll)
         self.fp_slot_widgets = []
-        for i in range(MAX_SLOTS):
-            slot = QPushButton(self.fp_slot_host)
-            slot.setCursor(Qt.PointingHandCursor)
-            slot.setStyleSheet(self._fp_slot_style("frame"))
-            slot.clicked.connect(partial(self._on_fp_slot_clicked, i))
-            ph = QLabel(f"{i+1}", slot)
-            ph.setAlignment(Qt.AlignCenter)
-            ph.setAttribute(Qt.WA_TransparentForMouseEvents)
-            ph.setStyleSheet(f"color: {COLORS['pink']}; font-size: 26px; font-weight: 800; font-family: '{FONT_DISPLAY}'; background: transparent; border: none;")
-            slot.placeholder_text = ph
-            slot.image_label = None
-            badge = QLabel("", slot)
-            badge.setAlignment(Qt.AlignCenter)
-            badge.setAttribute(Qt.WA_TransparentForMouseEvents)
-            slot.badge = badge
-            ring = QLabel(slot)
-            ring.setAttribute(Qt.WA_TransparentForMouseEvents)
-            ring.setStyleSheet(f"background: transparent; border: 6px solid {COLORS['yellow']}; "
-                               f"border-radius: 14px;")
-            ring.hide()
-            slot.sel_ring = ring
-            self._add_shadow(slot, blur=14, y_offset=3, alpha=80)
-            slot.hide()
-            self.fp_slot_widgets.append(slot)
+        self._ensure_fp_slots(MAX_SLOTS)
         self.fp_preview_container = QWidget(screen)
         self.fp_preview_container.setStyleSheet("background: transparent;")
         self.fp_preview = QLabel("", self.fp_preview_container)
@@ -6436,6 +6419,35 @@ class MainWindow(QMainWindow):
                 else:
                     check.hide()
 
+    def _ensure_fp_slots(self, n):
+        """Photo tiles of the frame screen, made as needed (every shot of a
+        long remote session gets one)."""
+        while len(self.fp_slot_widgets) < n:
+            i = len(self.fp_slot_widgets)
+            slot = QPushButton(self.fp_slot_host)
+            slot.setCursor(Qt.PointingHandCursor)
+            slot.setStyleSheet(self._fp_slot_style("frame"))
+            slot.clicked.connect(partial(self._on_fp_slot_clicked, i))
+            ph = QLabel(f"{i+1}", slot)
+            ph.setAlignment(Qt.AlignCenter)
+            ph.setAttribute(Qt.WA_TransparentForMouseEvents)
+            ph.setStyleSheet(f"color: {COLORS['pink']}; font-size: 26px; font-weight: 800; font-family: '{FONT_DISPLAY}'; background: transparent; border: none;")
+            slot.placeholder_text = ph
+            slot.image_label = None
+            badge = QLabel("", slot)
+            badge.setAlignment(Qt.AlignCenter)
+            badge.setAttribute(Qt.WA_TransparentForMouseEvents)
+            slot.badge = badge
+            ring = QLabel(slot)
+            ring.setAttribute(Qt.WA_TransparentForMouseEvents)
+            ring.setStyleSheet(f"background: transparent; border: 6px solid {COLORS['yellow']}; "
+                               f"border-radius: 14px;")
+            ring.hide()
+            slot.sel_ring = ring
+            self._add_shadow(slot, blur=14, y_offset=3, alpha=80)
+            slot.hide()
+            self.fp_slot_widgets.append(slot)
+
     def _on_frame_selected(self, path, button):
         self.overlay_path = path
         try:
@@ -6449,7 +6461,8 @@ class MainWindow(QMainWindow):
 
     def _fp_items(self):
         """Photos for the frame-picker column, in order: the first
-        shots_per_session go into the frame, the rest are spares."""
+        shots_per_session go into the frame, then the other picks (favorites),
+        then every other shot of the session (all can still be swapped in)."""
         if self.pick_pool and self.all_shots:
             return [self.all_shots[i] for i in self.pick_pool if 0 <= i < len(self.all_shots)]
         return list(self.captured_frames)
@@ -6458,7 +6471,8 @@ class MainWindow(QMainWindow):
         """Derive the frame's photos/clips from pick_pool (frame order first)."""
         N = self.shots_per_session
         pool = list(self.pick_pool)
-        self.picked_indices = pool
+        keep = self.pick_keep if 0 < self.pick_keep <= len(pool) else len(pool)
+        self.picked_indices = pool[:keep]   # what the customer keeps (file names, upload)
         self.captured_frames = [self.all_shots[i] for i in pool[:N]]
         self.moving_clips = [self.all_clips[i] if i < len(self.all_clips) else None
                              for i in pool[:N]]
@@ -6477,6 +6491,7 @@ class MainWindow(QMainWindow):
             if not slot.isVisible():
                 continue
             kind = "frame" if idx < N else "spare"
+            keep = self.pick_keep if self.pick_keep > 0 else len(self.pick_pool)
             slot.setStyleSheet(self._fp_slot_style(kind))
             slot.sel_ring.setGeometry(0, 0, slot.width(), slot.height())
             slot.sel_ring.setVisible(idx == sel)
@@ -6488,7 +6503,7 @@ class MainWindow(QMainWindow):
                                 f"font-weight: 900; border-radius: 15px; border: 2px solid white;")
                 b.resize(30, 30)
             else:
-                b.setText("cadangan")
+                b.setText("favorit" if idx < keep else "cadangan")
                 b.setStyleSheet(f"background: white; color: {COLORS['ink_soft']}; font-size: 12px; "
                                 f"font-weight: 800; border-radius: 11px; border: 1px solid {COLORS['pink_soft']};")
                 b.resize(84, 22)
@@ -6831,7 +6846,8 @@ class MainWindow(QMainWindow):
         self.fp_preview_container.setGeometry(pc_x, pc_y, pc_w, pc_h)
         N = max(1, min(MAX_SLOTS, self.shots_per_session))
         items = self._fp_items()
-        P = max(N, min(MAX_SLOTS, len(items)))
+        P = max(N, len(items))
+        self._ensure_fp_slots(P)
         # Photos: two columns, every tile the same size (frame photos first).
         cols = 2
         side_margin = 32
@@ -6844,6 +6860,9 @@ class MainWindow(QMainWindow):
         col_h = (strip_y - 16) - col_y
         self.fp_slot_hint.setGeometry(l_area_x, top_y, l_area_w, hint_h - 4)
         self.fp_slot_hint.setVisible(len(items) > 1)
+        self.fp_slot_hint.setText("Ketuk 2 foto untuk tukar  \u00b7  geser ke bawah: foto lain"
+                                  if len(items) > 2 * ((N + 1) // 2) else
+                                  "Ketuk 2 foto untuk tukar posisi")
         tile_aspect = self.pose_aspects[0] if self.pose_aspects else 3 / 4
         bar_w = 14
         tile_w = min(260, (l_area_w - 2 * pad - gap - bar_w) // cols)
@@ -6893,6 +6912,7 @@ class MainWindow(QMainWindow):
         self.all_clips = []
         self.picked_indices = []
         self.pick_pool = []
+        self.pick_keep = 0
         self.retake_shots = []
         self.shot_labels = []
         self.kept_shot_idx = []
@@ -7674,8 +7694,7 @@ class MainWindow(QMainWindow):
         if len(self.all_shots) > self.shots_per_session:
             self._goto_pick_screen()
         else:
-            self.pick_pool = list(range(len(self.all_shots)))
-            self._apply_pool_order()
+            self._set_pool(range(len(self.all_shots)))
             self._goto_frame_picker()
 
     def _collect_all_shots(self):
@@ -8613,7 +8632,9 @@ class MainWindow(QMainWindow):
                      if bp and M > free else "")
         self._pick_sub.setText(
             f"{N} pertama masuk frame{bonus_txt}" if bonus_txt else
-            f"Pilih {rng} dari {len(self.all_shots)} foto  \u00b7  {N} pertama masuk frame")
+            f"Pilih {rng} dari {len(self.all_shots)} foto  \u00b7  {N} pertama masuk frame"
+            + ("  \u00b7  sisanya masih bisa ditukar saat edit"
+               if (CONFIG.get("individual_photos", {}) or {}).get("edit_all_photos", True) else ""))
         self.pick_scroll.verticalScrollBar().setValue(0)
         self.stack.setCurrentIndex(self.SCREEN_PICK)
         QTimer.singleShot(0, self._fit_pick_layout)
@@ -8828,10 +8849,22 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(self.SCREEN_PICK)
         QTimer.singleShot(0, self._fit_pick_layout)
 
-    def _confirm_pick_now(self):
-        self.pick_pool = list(self._pick_order)
+    def _set_pool(self, picks):
+        """Frame screen order: the picks first (the first N fill the frame);
+        with "edit_all_photos" the shots not picked come after them, so any
+        photo can still be swapped into the frame. A swap moves the photo, not
+        the count: the number of kept (paid) photos stays the same."""
+        picks = [i for i in picks if 0 <= i < len(self.all_shots)]
+        rest = []
+        if bool((CONFIG.get("individual_photos", {}) or {}).get("edit_all_photos", True)):
+            rest = [i for i in range(len(self.all_shots)) if i not in picks]
+        self.pick_pool = picks + rest
+        self.pick_keep = len(picks)
         self._apply_pool_order()
-        LOG.info(f"[PICK] kept shots {[i + 1 for i in self.pick_pool]} of {len(self.all_shots)}")
+
+    def _confirm_pick_now(self):
+        self._set_pool(self._pick_order)
+        LOG.info(f"[PICK] kept shots {[i + 1 for i in self.picked_indices]} of {len(self.all_shots)}")
         self._goto_frame_picker()
 
     def _update_captured_previews(self):
@@ -10006,6 +10039,7 @@ class MainWindow(QMainWindow):
         self.all_clips = []
         self.picked_indices = []
         self.pick_pool = []
+        self.pick_keep = 0
         self.retake_shots = []
         self.shot_labels = []
         self.kept_shot_idx = []
