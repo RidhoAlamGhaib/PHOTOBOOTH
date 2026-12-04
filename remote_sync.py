@@ -85,23 +85,57 @@ def _refused(e):
     return DownloadRefused(e.code, reason, message)
 
 
+class Offline(Exception):
+    """No internet / DNS: the whole sync stops (nothing to gain from the next files)."""
+
+
+def _fetch(url, dest_tmp, timeout):
+    with open(dest_tmp, "wb") as f, urllib.request.urlopen(
+            urllib.request.Request(url, headers={"User-Agent": "NeoPhoto"}), timeout=timeout) as r:
+        while True:
+            chunk = r.read(1 << 16)
+            if not chunk:
+                break
+            f.write(chunk)
+
+
+def _offline(e):
+    """True for errors where the PC can't reach Google at all (DNS, no route, refused)."""
+    if isinstance(e, urllib.error.HTTPError):
+        return False
+    reason = getattr(e, "reason", e)
+    return isinstance(e, (urllib.error.URLError, OSError)) and isinstance(reason, OSError) and \
+        not isinstance(reason, TimeoutError)
+
+
 def download_public_file(file_id, api_key, dest, timeout=60):
-    """Download a public Drive file to dest (written to a temp file, then moved)."""
-    url = f"{DRIVE_API}/{urllib.parse.quote(file_id)}?alt=media&key={urllib.parse.quote(api_key)}"
+    """Download a public Drive file to dest (written to a temp file, then moved).
+    Drive API first; when Google refuses it (403: API-key download limits), the
+    public download link of the same file. Raises DownloadRefused / Offline."""
+    api_url = f"{DRIVE_API}/{urllib.parse.quote(file_id)}?alt=media&key={urllib.parse.quote(api_key)}"
+    alt_url = f"https://drive.usercontent.google.com/download?id={urllib.parse.quote(file_id)}&export=download"
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(dest.parent), suffix=".part")
+    os.close(fd)
     try:
         try:
-            with os.fdopen(fd, "wb") as f, urllib.request.urlopen(
-                    urllib.request.Request(url, headers={"User-Agent": "NeoPhoto"}), timeout=timeout) as r:
-                while True:
-                    chunk = r.read(1 << 16)
-                    if not chunk:
-                        break
-                    f.write(chunk)
+            _fetch(api_url, tmp, timeout)
         except urllib.error.HTTPError as e:
-            raise _refused(e) from None
+            refused = _refused(e)
+            if e.code != 403:
+                raise refused from None
+            try:
+                _fetch(alt_url, tmp, timeout)
+            except Exception:
+                raise refused from None
+            if not _is_png(tmp):          # sign-in / warning page instead of the file
+                raise refused from None
+            LOG.info(f"[FRAMES] {dest.name}: API refused ({refused.reason or 403}), got it via the download link")
+        except Exception as e:
+            if _offline(e):
+                raise Offline(f"tidak tersambung ke internet ({getattr(e, 'reason', e)})") from None
+            raise
         os.replace(tmp, dest)
     finally:
         if os.path.exists(tmp):
@@ -116,9 +150,21 @@ def _is_png(path):
         return False
 
 
+def _list(folder_id, api_key):
+    try:
+        return list_public_folder(folder_id, api_key)
+    except Exception as e:
+        if _offline(e):
+            raise Offline(f"tidak tersambung ke internet ({getattr(e, 'reason', e)})") from None
+        raise
+
+
 def sync_frames(folder_id, api_key, frames_root):
     """Bring frames_root/<sub>/ up to date with the Drive folder.
-    Returns {"added": n, "updated": n, "removed": n, "folders": [...], "errors": [...]}."""
+    Returns {"added": n, "updated": n, "removed": n, "folders": [...], "errors": [...],
+    "stopped": "" or why the run stopped early}. Stops at once when the PC is
+    offline, and after 5 refusals in a row (Google limiting downloads); frames
+    gone from Drive are removed only after a complete run."""
     frames_root = Path(frames_root)
     frames_root.mkdir(parents=True, exist_ok=True)
     man_path = frames_root / MANIFEST_NAME
@@ -126,56 +172,70 @@ def sync_frames(folder_id, api_key, frames_root):
         manifest = json.loads(man_path.read_text(encoding="utf-8"))
     except Exception:
         manifest = {}
-    res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "errors": []}
+    res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "errors": [], "stopped": ""}
     seen = set()
-    for sub in list_public_folder(folder_id, api_key):
-        if sub.get("mimeType") != FOLDER_MIME:
-            continue
-        name = (sub.get("name") or "").strip()
-        if not _SAFE_NAME.match(name) or name in (".", ".."):
-            res["errors"].append(f"nama folder tidak valid: {name!r}")
-            continue
-        res["folders"].append(name)
-        for f in list_public_folder(sub["id"], api_key):
-            fname = (f.get("name") or "").strip()
-            if f.get("mimeType") == FOLDER_MIME or not fname.lower().endswith(".png"):
+    refused_in_row = 0
+    try:
+        for sub in _list(folder_id, api_key):
+            if sub.get("mimeType") != FOLDER_MIME:
                 continue
-            if not _SAFE_NAME.match(fname):
-                res["errors"].append(f"nama file tidak valid: {name}/{fname!r}")
+            name = (sub.get("name") or "").strip()
+            if not _SAFE_NAME.match(name) or name in (".", ".."):
+                res["errors"].append(f"nama folder tidak valid: {name!r}")
                 continue
-            rel = f"{name}/{fname}"
-            seen.add(rel)
-            dest = frames_root / name / fname
-            md5 = f.get("md5Checksum") or f.get("id")
-            if (dest.exists() and manifest.get(rel) == md5) or manifest.get(rel) == "bad:" + md5:
-                continue
-            if f.get("copyRequiresWriterPermission"):
-                msg = f"{rel}: {_DOWNLOAD_HINTS['cannotDownloadFile']}"
-                res["errors"].append(msg)
-                LOG.warning(f"[FRAMES] {msg}")
-                continue
+            res["folders"].append(name)
+            for f in _list(sub["id"], api_key):
+                fname = (f.get("name") or "").strip()
+                if f.get("mimeType") == FOLDER_MIME or not fname.lower().endswith(".png"):
+                    continue
+                if not _SAFE_NAME.match(fname):
+                    res["errors"].append(f"nama file tidak valid: {name}/{fname!r}")
+                    continue
+                rel = f"{name}/{fname}"
+                seen.add(rel)
+                dest = frames_root / name / fname
+                md5 = f.get("md5Checksum") or f.get("id")
+                if (dest.exists() and manifest.get(rel) == md5) or manifest.get(rel) == "bad:" + md5:
+                    continue
+                if f.get("copyRequiresWriterPermission"):
+                    msg = f"{rel}: {_DOWNLOAD_HINTS['cannotDownloadFile']}"
+                    res["errors"].append(msg)
+                    LOG.warning(f"[FRAMES] {msg}")
+                    continue
+                try:
+                    existed = dest.exists()
+                    download_public_file(f["id"], api_key, dest)
+                    refused_in_row = 0
+                    if not _is_png(dest):
+                        dest.unlink(missing_ok=True)
+                        manifest[rel] = "bad:" + md5          # not again until the file changes
+                        raise ValueError("bukan file PNG")
+                    manifest[rel] = md5
+                    res["updated" if existed else "added"] += 1
+                    LOG.info(f"[FRAMES] {'updated' if existed else 'added'} {rel}")
+                except Offline:
+                    raise
+                except Exception as e:
+                    res["errors"].append(f"{rel}: {e}")
+                    LOG.warning(f"[FRAMES] {rel}: {e}")
+                    if isinstance(e, DownloadRefused):
+                        refused_in_row += 1
+                        if refused_in_row >= 5:
+                            raise Offline("Google menolak 5 frame berturut-turut (batas download), "
+                                          "sisanya dicoba lagi di sinkron berikutnya")
+    except Offline as e:
+        res["stopped"] = str(e)
+        LOG.warning(f"[FRAMES] stopped: {e}")
+    if not res["stopped"]:
+        for rel in [r for r in manifest if r not in seen]:
             try:
-                existed = dest.exists()
-                download_public_file(f["id"], api_key, dest)
-                if not _is_png(dest):
-                    dest.unlink(missing_ok=True)
-                    manifest[rel] = "bad:" + md5          # not again until the file changes
-                    raise ValueError("bukan file PNG")
-                manifest[rel] = md5
-                res["updated" if existed else "added"] += 1
-                LOG.info(f"[FRAMES] {'updated' if existed else 'added'} {rel}")
-            except Exception as e:
+                (frames_root / rel).unlink(missing_ok=True)
+                res["removed"] += 1
+                LOG.info(f"[FRAMES] removed {rel} (gone from Drive)")
+            except OSError as e:
                 res["errors"].append(f"{rel}: {e}")
-                LOG.warning(f"[FRAMES] {rel}: {e}")
-    for rel in [r for r in manifest if r not in seen]:
-        try:
-            (frames_root / rel).unlink(missing_ok=True)
-            res["removed"] += 1
-            LOG.info(f"[FRAMES] removed {rel} (gone from Drive)")
-        except OSError as e:
-            res["errors"].append(f"{rel}: {e}")
-            continue
-        manifest.pop(rel, None)
+                continue
+            manifest.pop(rel, None)
     tmp = man_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(manifest, indent=1, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, man_path)

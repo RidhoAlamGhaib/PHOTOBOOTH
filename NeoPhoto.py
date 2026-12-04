@@ -10658,6 +10658,8 @@ class MainWindow(QMainWindow):
                     if r["errors"]:
                         line += f", {len(r['errors'])} gagal"
                     lines.append(line)
+                    if r.get("stopped"):
+                        lines.append(f"  \u2022 Berhenti: {r['stopped']}")
                     for err in r["errors"][:3]:
                         lines.append(f"  \u2022 {err}")
                     if len(r["errors"]) > 3:
