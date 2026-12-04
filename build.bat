@@ -56,6 +56,9 @@ if exist fonts               xcopy /E /I /Y fonts dist\NeoPhoto\fonts >nul
 if exist backgrounds         xcopy /E /I /Y backgrounds dist\NeoPhoto\backgrounds >nul
 xcopy /E /I /Y stickers dist\NeoPhoto\stickers >nul
 xcopy /E /I /Y foto_bareng dist\NeoPhoto\foto_bareng >nul
+copy /Y tools\mati_malam.bat dist\NeoPhoto\ >nul
+copy /Y tools\pasang_jadwal_mati.bat dist\NeoPhoto\ >nul
+copy /Y tools\hapus_jadwal_mati.bat dist\NeoPhoto\ >nul
 echo.
 echo Done: dist\NeoPhoto\NeoPhoto.exe
 pause

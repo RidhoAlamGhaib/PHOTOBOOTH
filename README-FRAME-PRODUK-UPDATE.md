@@ -131,3 +131,17 @@ Gambar ubin panduan singkat: `guide\tip_<nama>.png`, nama: `sticker`, `start`, `
 | `[UPDATE] 2026.12.2 -> 2026.12.3: restarting` | update dipasang |
 | `Frame: ID folder / API key belum diisi` | isi di Setting |
 | `Produk & update: Google Drive belum login` | Menu Admin → Login Google Drive |
+
+## PC mati otomatis tiap malam
+
+Di folder aplikasi (ikut ter-copy oleh `build.bat`) ada:
+
+- `pasang_jadwal_mati.bat`: klik dua kali sekali per mesin, Enter untuk jam 23:00 (atau ketik
+  jam lain, mis. `22:30`). Menjalankannya lagi = ganti jam.
+- `mati_malam.bat`: yang dijalankan Windows tiap malam. NeoPhoto ditutup rapi dulu (maks 60
+  detik, baru dipaksa), lalu PC mati 60 detik kemudian. Batal: Win+R, ketik `shutdown /a`.
+  Catatan di `mati_malam.log`.
+- `hapus_jadwal_mati.bat`: hapus jadwal.
+
+Jadwal jalan selama Windows sudah login. Kalau PC sedang mati jam 23:00, besok paginya tidak
+ikut mati (jadwal yang terlewat tidak dikejar).
