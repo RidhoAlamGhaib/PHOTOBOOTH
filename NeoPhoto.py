@@ -3547,6 +3547,15 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(30000, self._db_timer.timeout.emit)
         self.dnp = None
         self._start_dnp_monitor()
+        # Machine status for the website dashboard (running, screen, paper left).
+        self._started_at = time.time()
+        self._last_session_done = None
+        self._hb_pending = False
+        self._hb_timer = QTimer(self)
+        self._hb_timer.setInterval(60 * 1000)
+        self._hb_timer.timeout.connect(self._send_heartbeat)
+        self._hb_timer.start()
+        QTimer.singleShot(15000, self._send_heartbeat)
         if PRODUCTS_URL:
             self._products_timer = QTimer(self)
             self._products_timer.setInterval(max(1, int(PRODUCTS_REFRESH_MIN)) * 60 * 1000)
@@ -3582,6 +3591,85 @@ class MainWindow(QMainWindow):
             self.layout_buttons.append((card, layout_def))
         self.layout_strip.addStretch()
         LOG.info(f"[PRODUCTS] layout list updated ({len(self.layouts)})")
+
+    # ================= MACHINE STATUS FOR THE WEBSITE =================
+    def _machine_state(self):
+        """(state, what the screen shows) for the website: idle / session / admin."""
+        idx = self.stack.currentIndex()
+        g = lambda name: getattr(self, name, -99)
+        if idx == self.SCREEN_HOME:
+            return "idle", "Siap, layar awal"
+        if idx in (g("SCREEN_SETTINGS"), g("SCREEN_PRODUCTS")):
+            return "admin", "Menu admin / setting"
+        if idx in (self.SCREEN_LAYOUTS, self.SCREEN_CODE, g("SCREEN_PAYMENT"), g("SCREEN_CONTACT"),
+                   g("SCREEN_COUPON")):
+            return "session", "Customer: pilih paket / bayar"
+        if idx == self.SCREEN_CAPTURE:
+            return "session", "Customer: sesi foto"
+        if idx in (g("SCREEN_PICK"), self.SCREEN_FRAMES):
+            return "session", "Customer: pilih foto & frame"
+        if idx in (self.SCREEN_PRINT, self.SCREEN_DONE):
+            return "session", "Mencetak / selesai"
+        return "session", "Sesi berjalan"
+
+    def _heartbeat_payload(self):
+        import shutil
+        state, screen = self._machine_state()
+        snap = self.dnp.snapshot() if self.dnp else None
+        printer, printer_ok = "tidak terbaca", None
+        left = total = None
+        if snap and snap["available"]:
+            left, total = snap["remaining"], snap["initial"]
+            printer = snap["status_text"]
+            printer_ok = not (snap["status"] in self._DNP_BLOCKING or (left is not None and left <= 0))
+        elif snap and snap.get("error"):
+            printer, printer_ok = str(snap["error"])[:120], False
+        elif not ((CONFIG.get("printing", {}) or {}).get("enabled", True)):
+            printer = "cetak dimatikan"
+        try:
+            disk = round(shutil.disk_usage(str(BASE_DIR)).free / 1e9, 1)
+        except OSError:
+            disk = None
+        return {
+            "machine": str(CONFIG.get("booth_name", "") or ""),
+            "outlet": str(CONFIG.get("outlet", "") or ""),
+            "version": APP_VERSION,
+            "state": state, "screen": screen,
+            "paper_left": left, "paper_total": total,
+            "printer": printer, "printer_ok": printer_ok,
+            "disk_free_gb": disk,
+            "uptime_min": int((time.time() - self._started_at) / 60),
+            "last_session_min": (int((time.time() - self._last_session_done) / 60)
+                                 if self._last_session_done else None),
+        }
+
+    def _send_heartbeat(self):
+        """Every minute: tell the website this booth is running (dashboard "Kondisi mesin")."""
+        if getattr(self, "web_bridge", None) is None or self._hb_pending or getattr(self, "_shut_down", False):
+            return
+        if not str(CONFIG.get("booth_name", "") or "").strip():
+            return
+        try:
+            payload = self._heartbeat_payload()
+        except Exception as e:
+            LOG.warning(f"[STATUS] heartbeat payload failed: {e}")
+            return
+        self._hb_pending = True
+
+        def _done(st, data, err):
+            self._hb_pending = False
+            if err or not (200 <= int(st or 0) < 300):
+                if not getattr(self, "_hb_warned", False):
+                    self._hb_warned = True
+                    LOG.warning(f"[STATUS] heartbeat failed ({st}): {err or data}")
+            elif getattr(self, "_hb_warned", False):
+                self._hb_warned = False
+                LOG.info("[STATUS] heartbeat ok again")
+        try:
+            self.web_bridge.call("/booth/heartbeat", payload, _done)
+        except Exception as e:
+            self._hb_pending = False
+            LOG.warning(f"[STATUS] heartbeat failed: {e}")
 
     # ================= PRINTER PAPER / STATUS (DNP) =================
     def _start_dnp_monitor(self):
@@ -9889,6 +9977,8 @@ class MainWindow(QMainWindow):
             self.done_qr_status.setText(f"QR gagal dirender: {e}")
 
     def _goto_done(self):
+        self._last_session_done = time.time()
+        QTimer.singleShot(20000, self._send_heartbeat)     # paper count after this print
         # Foto thumb.
         if self.temp_canvas is not None:
             rgb = self.temp_canvas.convert("RGB")
