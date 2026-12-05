@@ -4025,8 +4025,9 @@ class MainWindow(QMainWindow):
     def _refresh_home_texts(self):
         ui = CONFIG.get("ui", {}) or {}
         self.home_eyebrow.setText(str(ui.get("studio_name", "")).upper())
-        meta = [str(CONFIG.get(k, "") or "").strip() for k in ("booth_name", "outlet")]
-        self.home_meta.setText("  \u00b7  ".join(m.upper() for m in meta if m))
+        meta = [str(CONFIG.get(k, "") or "").strip().upper() for k in ("booth_name", "outlet")]
+        meta.append(f"V{APP_VERSION}")
+        self.home_meta.setText("  \u00b7  ".join(m for m in meta if m))
         self.home_title.setText(str(ui.get("app_title", "")))
         self.home_tagline.setText(str(ui.get("tagline", "")))
         self.btn_start.setText(str(ui.get("start_button", "")))
@@ -10387,6 +10388,11 @@ class MainWindow(QMainWindow):
         title.setStyleSheet(f"color: {COLORS['ink']}; font-size: 44px; font-weight: 800; "
                             f"font-family: '{FONT_DISPLAY}'; background: transparent;")
         head.addWidget(title)
+        head.addSpacing(18)
+        ver = QLabel(f"versi {APP_VERSION}")
+        ver.setStyleSheet(f"color: {COLORS['ink_soft']}; font-size: 18px; font-weight: 700; "
+                          f"font-family: '{FONT_MONO}'; background: transparent;")
+        head.addWidget(ver, 0, Qt.AlignBottom)
         head.addStretch(1)
         self.st_status = QLabel("")
         self.st_status.setStyleSheet(f"color: {COLORS['danger']}; font-size: 20px; font-weight: 800; "
@@ -10670,6 +10676,11 @@ class MainWindow(QMainWindow):
         title.setStyleSheet(f"color: {COLORS['ink']}; font-size: 36px; font-weight: 800; "
                             f"font-family: '{FONT_DISPLAY}'; border: none;")
         lay.addWidget(title)
+        ver = QLabel(f"Versi aplikasi {APP_VERSION}")
+        ver.setAlignment(Qt.AlignCenter)
+        ver.setStyleSheet(f"color: {COLORS['ink_soft']}; font-size: 18px; font-weight: 700; "
+                          f"font-family: '{FONT_MONO}'; border: none;")
+        lay.addWidget(ver)
         at_home = self.stack.currentIndex() == self.SCREEN_HOME
 
         def close_overlay():
