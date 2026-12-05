@@ -59,6 +59,7 @@ xcopy /E /I /Y foto_bareng dist\NeoPhoto\foto_bareng >nul
 copy /Y tools\mati_malam.bat dist\NeoPhoto\ >nul
 copy /Y tools\pasang_jadwal_mati.bat dist\NeoPhoto\ >nul
 copy /Y tools\hapus_jadwal_mati.bat dist\NeoPhoto\ >nul
+copy /Y tools\pasang_update_manual.bat dist\NeoPhoto\ >nul
 echo.
 echo Done: dist\NeoPhoto\NeoPhoto.exe
 pause

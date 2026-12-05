@@ -82,17 +82,28 @@ Di PC Anda (bukan di mesin outlet):
 Tool meng-zip `dist\NeoPhoto\NeoPhoto.exe`, upload ke folder Drive aplikasi (tidak publik) dan
 menulis `update.json`. Zip lama dihapus otomatis (2 terakhir disimpan).
 
-Di mesin: Menu Admin → **Update Aplikasi** → **Update sekarang**. Mesin download, cek checksum,
-menutup aplikasi, mengganti `NeoPhoto.exe`, lalu membuka lagi. Exe lama disimpan di
-`_update\NeoPhoto.prev.exe`; untuk kembali ke versi lama, tutup aplikasi lalu copy file itu
-menjadi `NeoPhoto.exe`.
+Di mesin: Menu Admin → **Update Aplikasi** → **Update sekarang**. Urutannya (tanpa script):
+
+1. Download zip, cek checksum.
+2. **Cek exe baru**: dijalankan sebentar untuk melaporkan versinya. Kalau tidak jalan atau
+   versinya beda dengan `update.json`, update batal dan aplikasi tetap versi lama.
+3. `NeoPhoto.exe` yang sedang jalan diganti nama ke `_update\NeoPhoto.prev-<versi lama>.exe`
+   (Windows mengizinkan ganti nama exe yang sedang jalan), exe baru dipindah jadi `NeoPhoto.exe`.
+4. Exe baru dijalankan dan **menunggu** aplikasi lama tertutup (kamera dilepas dulu, maks
+   ±75 detik), aplikasi lama menutup, lalu exe baru terbuka dengan pesan "Update berhasil".
+
+Kalau langkah 2–4 gagal, semua dikembalikan dan muncul "Update gagal" beserta alasannya. Detail
+ada di log harian (`logs\`, cari `[UPDATE]`). Untuk kembali ke versi lama: tutup aplikasi, copy
+`_update\NeoPhoto.prev-<versi>.exe` menjadi `NeoPhoto.exe`.
 
 `APP_VERSION` harus sama dengan versi yang dipublish (tool menolak kalau beda), supaya mesin
 tidak menawarkan update yang sama terus.
 
-Kalau update gagal, mesin membuka versi lama lagi dan memberi tahu "Update gagal". Detail tiap
-langkah ada di `_update\update.log`. Cara manual: tutup aplikasi, copy
-`_update\new\NeoPhoto.exe` (sudah ter-download) menimpa `NeoPhoto.exe`, buka lagi.
+**Mesin yang masih versi 2026.12.3 atau lebih lama** memakai cara update lama yang rusak, jadi
+pindah ke versi ini harus manual **sekali**: copy `NeoPhoto.exe` hasil build ke folder aplikasi
+dengan nama `NeoPhoto-baru.exe`, lalu klik dua kali `pasang_update_manual.bat`. Script menutup
+NeoPhoto dengan rapi, mengganti exe, menyimpan yang lama di `_update\NeoPhoto.prev-manual.exe`,
+lalu membuka NeoPhoto lagi. Setelah itu update berikutnya cukup dari Menu Admin.
 
 Yang ikut diganti hanya `NeoPhoto.exe`. `config.json`, token, frame, foto, dan log tidak
 disentuh. File lain (model, sticker, foto bareng) tetap dikirim manual kalau berubah.

@@ -1,5 +1,5 @@
 """Remote content for the booth: frames from a public Google Drive folder, and
-helpers for app updates (version compare, hashing, the swap script).
+helpers for app updates (version compare, hashing, putting a new exe in place).
 
 Frames: one Drive folder shared "Anyone with the link can view". Each sub-folder
 is a frame folder (its name = the folder under frames/ on the booth, e.g.
@@ -264,84 +264,190 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def write_swap_script(app_dir, new_exe, pids, exe_name="NeoPhoto.exe", version=""):
-    """A .bat that waits for the running app to end (pids: the app and, for a
-    one-file exe, its launcher), keeps the old exe as _update/<name>.prev.exe,
-    puts the new one in place and starts it. Every step goes to
-    _update/update.log; _update/result.txt says "ok <version>" or why it failed.
+# How an update is put in place (Menu Admin > Update Aplikasi), without any script:
+#  1. the new exe is run once with --print-version=<file>: it must start and report
+#     the version update.json announces (a broken file or a wrong build stops here);
+#  2. the running NeoPhoto.exe is RENAMED to _update/NeoPhoto.prev-<version>.exe.
+#     Windows lets a running exe be renamed (not overwritten or deleted), and the
+#     one-file launcher does not keep the file open;
+#  3. the new exe is moved to NeoPhoto.exe and started with --wait-pid=<old pids>:
+#     it waits (before opening the camera) until the old app has closed;
+#  4. the old app closes. Any failure in 1-3 puts everything back and the old app
+#     keeps running, with the reason on screen and in the log.
 
-    Runs without a console (detached), so it waits with ping: "timeout" quits
-    at once there. The exe is replaced in a retry loop, because Windows keeps
-    it locked for a few seconds after the app closes (the one-file launcher
-    deletes its temp folder first). A process still there after ~25 s is
-    ended with taskkill (not /T: that would end this script too). Returns the .bat path."""
-    app_dir = Path(app_dir)
-    upd = app_dir / "_update"
-    bat = upd / "apply_update.bat"
-    upd.mkdir(parents=True, exist_ok=True)
-    exe = app_dir / exe_name
-    prev = upd / (Path(exe_name).stem + ".prev.exe")
-    log = upd / "update.log"
-    result = upd / "result.txt"
-    if isinstance(pids, int):
-        pids = [pids]
-    pids = [int(p) for p in pids if p]
-    sleep = "ping -n 2 127.0.0.1 >nul"
-    lines = [
-        "@echo off",
-        "setlocal EnableDelayedExpansion",
-        f'cd /d "{app_dir}"',
-        f'set "LOG={log}"',
-        f'echo.>> "%LOG%"',
-        f'echo [%date% %time%] update to {version or "?"}: waiting for the app to close>> "%LOG%"',
-        f'del /q "{result}" 2>nul',
-    ]
-    for pid in pids:
-        lines += [
-            "set /a n=0",
-            f":wait{pid}",
-            f'tasklist /FI "PID eq {pid}" /NH 2>nul | find " {pid} " >nul || goto gone{pid}',
-            "set /a n+=1",
-            f'if !n! GEQ 25 (echo [%time%] pid {pid} still running, ending it>> "%LOG%" '
-            f'& taskkill /F /PID {pid} >nul 2>&1)',
-            f"if !n! GEQ 40 goto gone{pid}",
-            sleep,
-            f"goto wait{pid}",
-            f":gone{pid}",
-        ]
-    lines += [
-        f'copy /Y "{exe}" "{prev}" >nul 2>&1',
-        "set /a n=0",
-        ":swap",
-        f'copy /Y "{new_exe}" "{exe}" >nul 2>&1 && goto swapped',
-        "set /a n+=1",
-        'if !n! GEQ 60 goto failed',
-        sleep,
-        "goto swap",
-        ":swapped",
-        f'echo [%date% %time%] NeoPhoto.exe replaced after !n! retries>> "%LOG%"',
-        f'> "{result}" echo ok {version}',
-        "goto start",
-        ":failed",
-        f'echo [%date% %time%] update gagal: NeoPhoto.exe masih dikunci, versi lama dipakai lagi>> "%LOG%"',
-        f'> "{result}" echo gagal: NeoPhoto.exe masih dikunci (antivirus / aplikasi belum tertutup)',
-        ":start",
-        sleep,
-        f'start "" "{exe}"',
-        f'echo [%date% %time%] started NeoPhoto.exe>> "%LOG%"',
-        "endlocal",
-    ]
-    bat.write_text("\r\n".join(lines) + "\r\n", encoding="ascii", errors="replace")
-    return bat
+UPDATE_DIR = "_update"
 
 
-def read_update_result(app_dir):
-    """Result of the last update ("ok <version>" / "gagal: ...") once, then
-    the file is removed. "" when there was no update."""
-    path = Path(app_dir) / "_update" / "result.txt"
+class UpdateError(Exception):
+    """An update step that failed, with a message for the staff (Indonesian)."""
+
+
+def exe_version(exe, timeout=240):
+    """Start exe with --print-version and return the version it reports.
+    Proves the downloaded build runs on this PC before anything is replaced."""
+    import subprocess
+    exe = Path(exe)
+    fd, out = tempfile.mkstemp(prefix="neophoto-version-", suffix=".txt")
+    os.close(fd)
     try:
-        text = path.read_text(encoding="ascii", errors="replace").strip()
-        path.unlink()
-        return text
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.Popen([str(exe), f"--print-version={out}"], cwd=str(exe.parent),
+                                    creationflags=flags, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            raise UpdateError(f"file update tidak bisa dijalankan ({e})") from None
+        try:
+            code = proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            # A one-file exe is a launcher plus a child: end the whole tree.
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], creationflags=flags,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc.kill()
+            raise UpdateError(f"file update tidak selesai dicek dalam {timeout} detik "
+                              f"(build lama tanpa --print-version?)") from None
+        version = Path(out).read_text(encoding="ascii", errors="replace").strip()
+        if not version:
+            raise UpdateError(f"file update tidak bisa dijalankan (kode keluar {code})")
+        return version
+    finally:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+
+
+def _retry(fn, what, tries=12, pause=0.5):
+    """Antivirus scans briefly lock a fresh exe: try a few times before giving up."""
+    import time
+    last = None
+    for _ in range(tries):
+        try:
+            return fn()
+        except OSError as e:
+            last = e
+            time.sleep(pause)
+    raise UpdateError(f"{what}: {last}")
+
+
+def install_exe(app_dir, new_exe, exe_name, old_version):
+    """Steps 2-3 without starting anything: running exe -> _update/<name>.prev-<old>.exe,
+    new_exe -> <app_dir>/<exe_name>. Returns the prev path (for rollback / going back).
+    On failure nothing is left changed."""
+    app_dir = Path(app_dir)
+    cur = app_dir / exe_name
+    upd = app_dir / UPDATE_DIR
+    upd.mkdir(parents=True, exist_ok=True)
+    safe_ver = re.sub(r"[^0-9A-Za-z._-]", "_", str(old_version or "old"))
+    prev = upd / f"{Path(exe_name).stem}.prev-{safe_ver}.exe"
+    if prev.exists():
+        try:
+            prev.unlink()
+        except OSError:
+            prev = upd / f"{Path(exe_name).stem}.prev-{safe_ver}-{os.getpid()}.exe"
+    if not cur.exists():
+        raise UpdateError(f"{cur} tidak ditemukan")
+    _retry(lambda: os.rename(cur, prev), "NeoPhoto.exe tidak bisa diganti nama")
+    try:
+        _retry(lambda: os.replace(new_exe, cur), "exe baru tidak bisa dipindah ke tempatnya")
+    except UpdateError:
+        restore_exe(app_dir, exe_name, prev)
+        raise
+    LOG.info(f"[UPDATE] {cur.name} replaced; previous version kept as {prev}")
+    return prev
+
+
+def restore_exe(app_dir, exe_name, prev):
+    """Put the previous exe back as <exe_name> (the new one, if any, is removed)."""
+    cur = Path(app_dir) / exe_name
+    try:
+        if cur.exists():
+            cur.unlink()
+        os.rename(prev, cur)
+        LOG.info(f"[UPDATE] restored the previous exe from {prev}")
+    except OSError as e:
+        LOG.error(f"[UPDATE] could not restore {prev} -> {cur}: {e} (copy it back by hand)")
+
+
+def start_updated(exe, wait_pids, old_version):
+    """Start the freshly installed exe; it waits for wait_pids before opening the camera."""
+    import subprocess
+    exe = Path(exe)
+    args = [str(exe), "--wait-pid=" + ",".join(str(int(p)) for p in wait_pids if p),
+            f"--updated-from={old_version}"]
+    if os.name != "nt":
+        try:
+            return subprocess.Popen(args, cwd=str(exe.parent), close_fds=True, start_new_session=True)
+        except OSError as e:
+            raise UpdateError(f"exe baru tidak bisa dijalankan ({e})") from None
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        # Out of any job object, so it survives the old app closing.
+        return subprocess.Popen(args, cwd=str(exe.parent), close_fds=True,
+                                creationflags=flags | 0x01000000)   # CREATE_BREAKAWAY_FROM_JOB
     except OSError:
-        return ""
+        try:
+            return subprocess.Popen(args, cwd=str(exe.parent), close_fds=True, creationflags=flags)
+        except OSError as e:
+            raise UpdateError(f"exe baru tidak bisa dijalankan ({e})") from None
+
+
+def _process_name_win(handle):
+    import ctypes
+    from ctypes import wintypes
+    buf = ctypes.create_unicode_buffer(1024)
+    size = wintypes.DWORD(len(buf))
+    if ctypes.windll.kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+        return Path(buf.value).name
+    return ""
+
+
+def wait_pid(pid, timeout_s, image_stem, terminate=False):
+    """Wait until process pid has ended. Only a process whose exe name starts with
+    image_stem ("NeoPhoto": also NeoPhoto.prev-*.exe once renamed) is waited for or
+    ended; a recycled pid of another program is left alone.
+    terminate: end it when it is still running after timeout_s. True when gone."""
+    import time
+    pid = int(pid)
+    if pid <= 0 or pid == os.getpid():
+        return True
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        SYNCHRONIZE, PROCESS_TERMINATE, QUERY_LIMITED = 0x00100000, 0x0001, 0x1000
+        h = k32.OpenProcess(SYNCHRONIZE | QUERY_LIMITED | (PROCESS_TERMINATE if terminate else 0), False, pid)
+        if not h:
+            return True                     # already gone (or not ours to touch)
+        try:
+            name = _process_name_win(h)
+            if name and not name.lower().startswith(str(image_stem).lower()):
+                return True                 # pid reused by another program
+            if k32.WaitForSingleObject(h, int(timeout_s * 1000)) == 0:
+                return True
+            if terminate:
+                LOG.warning(f"[UPDATE] old app (pid {pid}) still running after {timeout_s}s, ending it")
+                k32.TerminateProcess(h, 1)
+                return k32.WaitForSingleObject(h, 10000) == 0
+            return False
+        finally:
+            k32.CloseHandle(h)
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.2)
+    if terminate:
+        import signal
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        time.sleep(0.5)
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+    return False

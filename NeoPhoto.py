@@ -54,7 +54,22 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.3"
+APP_VERSION = "2026.12.4"
+
+
+def _print_version_and_exit():
+    """--print-version=<file>: write APP_VERSION there and quit at once (no window,
+    no folders, no log). The running app uses it to check a downloaded update."""
+    for a in sys.argv[1:]:
+        if a.startswith("--print-version="):
+            import os
+            try:
+                Path(a.split("=", 1)[1]).write_text(APP_VERSION, encoding="ascii")
+            finally:
+                os._exit(0)
+
+
+_print_version_and_exit()
 
 # --- CONFIG ---
 def _resolve_base_dir():
@@ -1159,6 +1174,40 @@ def fetch_products(timeout=5):
 PRODUCTS_CENTRAL = BASE_DIR / "products_central.json"
 PRODUCTS_CENTRAL_NAME = "products.json"
 UPDATE_INFO_NAME = "update.json"      # written by tools/publish_update.py
+_UPDATED_FROM = ""                    # set by --updated-from= on the first start after an update
+
+
+def _wait_for_old_app():
+    """First start after an update (--wait-pid=<old app, launcher> --updated-from=<old version>):
+    wait until the old app has closed (it releases the camera), then tidy _update/.
+    Runs before the window and the camera exist."""
+    global _UPDATED_FROM
+    args = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
+    if "wait-pid" not in args:
+        return
+    _UPDATED_FROM = args.get("updated-from", "") or "?"
+    pids = [int(p) for p in args["wait-pid"].split(",") if p.strip().isdigit()]
+    stem = Path(sys.executable).stem
+    LOG.info(f"[UPDATE] started after an update from {_UPDATED_FROM}; waiting for the old app {pids}")
+    for i, pid in enumerate(pids):
+        # The app (first pid) closes within ~45 s (camera, video); its launcher just tidies up.
+        gone = remote_sync.wait_pid(pid, 75 if i == 0 else 30, stem, terminate=(i == 0))
+        LOG.info(f"[UPDATE] old pid {pid}: {'closed' if gone else 'still running'}")
+    import shutil
+    upd = BASE_DIR / remote_sync.UPDATE_DIR
+    shutil.rmtree(upd / "new", ignore_errors=True)
+    leftovers = list(upd.glob("*.zip")) + [upd / "apply_update.bat", upd / "result.txt"]
+    for f in leftovers:                   # zips and files of the old script-based update
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    prevs = sorted(upd.glob(f"{stem}.prev-*.exe"), key=lambda f: f.stat().st_mtime, reverse=True)
+    for old in prevs[1:]:                 # keep only the newest previous exe
+        try:
+            old.unlink()
+        except OSError:
+            pass
 PRODUCT_FIELDS = ("name", "poses", "frame_dir", "cut", "paper_name", "price", "free_photos",
                   "bonus_price", "extra_print_price", "active", "booth_sale")
 
@@ -10881,28 +10930,18 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _report_update_result(self):
-        """After an update restart: log the result; tell the staff when it failed."""
-        if not getattr(sys, "frozen", False):
+        """First start after Menu Admin > Update Aplikasi: tell the staff it worked."""
+        if not _UPDATED_FROM:
             return
-        res = remote_sync.read_update_result(BASE_DIR)
-        if not res:
-            return
-        if res.startswith("ok"):
-            want = res[2:].strip()
-            if want and want != APP_VERSION:
-                LOG.warning(f"[UPDATE] exe replaced, but this exe says {APP_VERSION}, update.json says "
-                            f"{want}: raise APP_VERSION before building, or it is offered again")
-            else:
-                LOG.info(f"[UPDATE] now running {APP_VERSION}")
-            return
-        LOG.error(f"[UPDATE] {res} (details: _update\\update.log)")
-        self._show_popup(self.stack.widget(self.SCREEN_HOME), "Update gagal",
-                         "Versi lama dibuka lagi. " + res.split(":", 1)[-1].strip() +
-                         ". Coba Update Aplikasi sekali lagi; kalau tetap gagal, kirim file "
-                         "_update\\update.log.")
+        LOG.info(f"[UPDATE] now running {APP_VERSION} (updated from {_UPDATED_FROM})")
+        self._show_popup(self.stack.widget(self.SCREEN_HOME), "Update berhasil",
+                         f"Aplikasi sekarang versi {APP_VERSION} (sebelumnya {_UPDATED_FROM}).")
 
     def _app_update_install(self, up, info):
+        """Download, check and put the new exe in place, start it, then close this app.
+        The steps and why each is safe: remote_sync (above install_exe)."""
         home = self.stack.widget(self.SCREEN_HOME)
+        want_version = str(info.get("version") or "").strip()
         self._show_popup(home, "Update aplikasi", "Mengunduh update…")
         shown = {"pct": -10, "done": False}
 
@@ -10913,16 +10952,22 @@ class MainWindow(QMainWindow):
                 self._ui(lambda: shown["done"] or
                          self._show_popup(home, "Update aplikasi", f"Mengunduh update… {pct}%"))
 
+        def say(text):
+            self._ui(lambda: self._show_popup(home, "Update aplikasi", text))
+
         def work():
             import os as _o, shutil
+            exe_name = Path(sys.executable).name
+            upd = BASE_DIR / remote_sync.UPDATE_DIR
+            prev = None
             try:
-                upd = BASE_DIR / "_update"
                 zpath = upd / Path(str(info.get("file") or "update.zip")).name
+                LOG.info(f"[UPDATE] downloading {zpath.name} ({want_version})")
                 up.download(info["file_id"], zpath, progress)
-                want = str(info.get("sha256") or "").lower()
-                if want and remote_sync.sha256_file(zpath) != want:
-                    raise ValueError("file update rusak (checksum beda)")
-                exe_name = Path(sys.executable).name
+                shown["done"] = True
+                want_sha = str(info.get("sha256") or "").lower()
+                if want_sha and remote_sync.sha256_file(zpath) != want_sha:
+                    raise remote_sync.UpdateError("file update rusak (checksum beda), coba lagi")
                 new_dir = upd / "new"
                 shutil.rmtree(new_dir, ignore_errors=True)
                 new_dir.mkdir(parents=True)
@@ -10933,44 +10978,40 @@ class MainWindow(QMainWindow):
                     if member is None:
                         member = next((n for n in z.namelist() if n.lower().endswith(".exe")), None)
                     if member is None:
-                        raise ValueError("tidak ada file .exe di dalam update")
+                        raise remote_sync.UpdateError("tidak ada file .exe di dalam update")
                     with z.open(member) as src, open(new_exe, "wb") as dst:
                         shutil.copyfileobj(src, dst)
+
+                say("Mengecek file update… (bisa sampai 1 menit)")
+                got = remote_sync.exe_version(new_exe)
+                LOG.info(f"[UPDATE] downloaded exe reports version {got}")
+                if want_version and got != want_version:
+                    raise remote_sync.UpdateError(
+                        f"file update berisi versi {got}, bukan {want_version}. Naikkan APP_VERSION, "
+                        f"build ulang, lalu publish lagi")
+
+                say("Memasang update… aplikasi akan tertutup lalu terbuka lagi.")
+                prev = remote_sync.install_exe(BASE_DIR, new_exe, exe_name, APP_VERSION)
                 pids = [_o.getpid()]
                 mei = getattr(sys, "_MEIPASS", "")
                 if mei and Path(mei).resolve() != Path(sys.executable).resolve().parent:
-                    pids.append(_o.getppid())   # one-file exe: its launcher holds the .exe too
-                bat = remote_sync.write_swap_script(BASE_DIR, new_exe, pids, exe_name,
-                                                    str(info.get("version") or ""))
+                    pids.append(_o.getppid())   # one-file exe: wait for its launcher too
+                remote_sync.start_updated(BASE_DIR / exe_name, pids, APP_VERSION)
+                LOG.info(f"[UPDATE] {APP_VERSION} -> {got}: new app started (waits for pids {pids}), "
+                         f"closing this one")
             except Exception as e:
+                if prev is not None:
+                    remote_sync.restore_exe(BASE_DIR, exe_name, prev)
                 LOG.error(f"[UPDATE] failed: {e}")
                 shown["done"] = True
-                self._ui(lambda m=str(e): self._show_popup(home, "Update gagal", m))
+                self._ui(lambda m=str(e): self._show_popup(
+                    home, "Update gagal", f"{m}\n\nAplikasi tetap versi {APP_VERSION}, tidak ada yang berubah."))
                 return
-            shown["done"] = True
-
-            def go():
-                import subprocess
-                LOG.info(f"[UPDATE] {APP_VERSION} -> {info.get('version')}: restarting")
-                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                try:
-                    # Out of any job object, so closing the app can't end the script.
-                    subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(BASE_DIR), close_fds=True,
-                                     creationflags=flags | 0x01000000)   # CREATE_BREAKAWAY_FROM_JOB
-                except OSError:
-                    subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(BASE_DIR), creationflags=flags,
-                                     close_fds=True)
-                for h in LOG.handlers:
-                    try:
-                        h.flush()
-                    except Exception:
-                        pass
-                # The script waits for this process: never let a stuck thread keep it alive.
-                t = threading.Timer(12.0, lambda: _o._exit(0))
-                t.daemon = True
-                t.start()
-                self.close()
-            self._ui(go)
+            try:
+                zpath.unlink()
+            except OSError:
+                pass
+            self._ui(self.close)
         threading.Thread(target=work, daemon=True).start()
 
     # ---- Menu Admin > Atur Produk
@@ -11552,6 +11593,7 @@ if __name__ == "__main__":
         import PyQt5.QtWebEngineWidgets  # noqa: F401
     except Exception as e:
         LOG.warning(f"[WEB] PyQtWebEngine not available: {e}")
+    _wait_for_old_app()
     app = QApplication(sys.argv)
     _setup_fonts(app)
     _install_restyle()
