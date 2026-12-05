@@ -265,57 +265,89 @@ def sha256_file(path):
 
 
 # How an update is put in place (Menu Admin > Update Aplikasi), without any script:
-#  1. the new exe is run once with --print-version=<file>: it must start and report
-#     the version update.json announces (a broken file or a wrong build stops here);
-#  2. the running NeoPhoto.exe is RENAMED to _update/NeoPhoto.prev-<version>.exe.
-#     Windows lets a running exe be renamed (not overwritten or deleted), and the
-#     one-file launcher does not keep the file open;
-#  3. the new exe is moved to NeoPhoto.exe and started with --wait-pid=<old pids>:
-#     it waits (before opening the camera) until the old app has closed;
-#  4. the old app closes. Any failure in 1-3 puts everything back and the old app
-#     keeps running, with the reason on screen and in the log.
+#  1. the running NeoPhoto.exe is RENAMED to _update/NeoPhoto.prev-<version>.exe
+#     (Windows lets a running exe be renamed, not overwritten or deleted; the
+#     PyInstaller one-file launcher and importer only open the file briefly) and
+#     the new exe is moved to NeoPhoto.exe;
+#  2. the new exe is started from its real place, in a clean environment (see
+#     clean_env: a child of a one-file app otherwise thinks it is part of the old
+#     app and uses its temp folder, which is deleted when the old app closes);
+#  3. it loads everything, writes "ready <version>" to a file and then waits
+#     (before the window and the camera exist) for the old app to close;
+#  4. the old app sees "ready" with the right version and closes. If the new one
+#     crashes, never gets ready or reports another version, it is ended, the old
+#     exe is put back and the old app keeps running with the reason on screen.
 
 UPDATE_DIR = "_update"
+_UPDATE_ARGS = ("--wait-pid=", "--updated-from=", "--ready-file=")
 
 
 class UpdateError(Exception):
     """An update step that failed, with a message for the staff (Indonesian)."""
 
 
-def exe_version(exe, timeout=240):
-    """Start exe with --print-version and return the version it reports.
-    Proves the downloaded build runs on this PC before anything is replaced."""
-    import subprocess
-    exe = Path(exe)
-    fd, out = tempfile.mkstemp(prefix="neophoto-version-", suffix=".txt")
-    os.close(fd)
+def _user_environment_win():
+    """The user's environment as Windows gives it to a program started from
+    Explorer (CreateEnvironmentBlock), not this process's modified copy."""
+    import ctypes
+    from ctypes import wintypes
+    k32, adv, uenv = ctypes.windll.kernel32, ctypes.windll.advapi32, ctypes.windll.userenv
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    uenv.CreateEnvironmentBlock.argtypes = [ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.BOOL]
+    uenv.DestroyEnvironmentBlock.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    token = wintypes.HANDLE()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008 | 0x0002, ctypes.byref(token)):
+        raise OSError("OpenProcessToken failed")
+    block = ctypes.c_void_p()
     try:
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        try:
-            proc = subprocess.Popen([str(exe), f"--print-version={out}"], cwd=str(exe.parent),
-                                    creationflags=flags, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as e:
-            raise UpdateError(f"file update tidak bisa dijalankan ({e})") from None
-        try:
-            code = proc.wait(timeout)
-        except subprocess.TimeoutExpired:
-            # A one-file exe is a launcher plus a child: end the whole tree.
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], creationflags=flags,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            proc.kill()
-            raise UpdateError(f"file update tidak selesai dicek dalam {timeout} detik "
-                              f"(build lama tanpa --print-version?)") from None
-        version = Path(out).read_text(encoding="ascii", errors="replace").strip()
-        if not version:
-            raise UpdateError(f"file update tidak bisa dijalankan (kode keluar {code})")
-        return version
+        if not uenv.CreateEnvironmentBlock(ctypes.byref(block), token, False):
+            raise OSError("CreateEnvironmentBlock failed")
+        env, ptr = {}, block.value
+        while True:
+            entry = ctypes.wstring_at(ptr)
+            if not entry:
+                break
+            ptr += (len(entry) + 1) * ctypes.sizeof(ctypes.c_wchar)
+            if entry.startswith("=") or "=" not in entry:
+                continue                     # "=C:=C:\..." per-drive entries
+            k, v = entry.split("=", 1)
+            env[k] = v
+        return env
     finally:
+        if block.value:
+            uenv.DestroyEnvironmentBlock(block)
+        k32.CloseHandle(token)
+
+
+def clean_env():
+    """Environment for starting the app again: as if started from Explorer.
+    This process's own one carries the old app's PyInstaller state (_PYI_*),
+    its temp folder in PATH and Qt paths (QT_PLUGIN_PATH...) pointing into it."""
+    import sys
+    env = None
+    if os.name == "nt":
         try:
-            os.remove(out)
-        except OSError:
-            pass
+            env = _user_environment_win()
+        except Exception as e:
+            LOG.warning(f"[UPDATE] user environment not available ({e}), cleaning this one")
+    if not env:
+        mei = str(getattr(sys, "_MEIPASS", "") or "").lower()
+        drop = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QTWEBENGINEPROCESS_PATH",
+                "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH")
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith(("_PYI_", "_MEIPASS")) and k.upper() not in drop}
+        if mei:
+            for k in list(env):
+                if k.upper() == "PATH":
+                    env[k] = os.pathsep.join(p for p in env[k].split(os.pathsep)
+                                             if p and not p.lower().startswith(mei))
+    for k in ("PHOTOBOOTH_CONFIG", "SYSTEMROOT", "SystemRoot"):
+        if k in os.environ and k not in env:
+            env[k] = os.environ[k]
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"    # a new app, not a child of this one
+    return env
 
 
 def _retry(fn, what, tries=12, pause=0.5):
@@ -359,38 +391,92 @@ def install_exe(app_dir, new_exe, exe_name, old_version):
 
 
 def restore_exe(app_dir, exe_name, prev):
-    """Put the previous exe back as <exe_name> (the new one, if any, is removed)."""
+    """Put the previous exe back as <exe_name>; the new one is moved aside to
+    _update/<name>.failed.exe (a rename works even while it is still closing)."""
     cur = Path(app_dir) / exe_name
+    failed = Path(app_dir) / UPDATE_DIR / (Path(exe_name).stem + ".failed.exe")
     try:
         if cur.exists():
-            cur.unlink()
-        os.rename(prev, cur)
+            if failed.exists():
+                _retry(failed.unlink, "hapus exe gagal lama", tries=4)
+            _retry(lambda: os.rename(cur, failed), "pindahkan exe baru yang gagal")
+        _retry(lambda: os.rename(prev, cur), "kembalikan exe lama")
         LOG.info(f"[UPDATE] restored the previous exe from {prev}")
-    except OSError as e:
+    except UpdateError as e:
         LOG.error(f"[UPDATE] could not restore {prev} -> {cur}: {e} (copy it back by hand)")
+        raise
 
 
-def start_updated(exe, wait_pids, old_version):
-    """Start the freshly installed exe; it waits for wait_pids before opening the camera."""
+def start_updated(exe, wait_pids, old_version, ready_file, keep_args=()):
+    """Start the freshly installed exe from its real place, in a clean environment.
+    It reports to ready_file once loaded, then waits for wait_pids before opening
+    the camera. keep_args: this app's own arguments (e.g. --config=...)."""
     import subprocess
     exe = Path(exe)
-    args = [str(exe), "--wait-pid=" + ",".join(str(int(p)) for p in wait_pids if p),
-            f"--updated-from={old_version}"]
+    args = [str(exe)] + [a for a in keep_args if not str(a).startswith(_UPDATE_ARGS)] + [
+        "--wait-pid=" + ",".join(str(int(p)) for p in wait_pids if p),
+        f"--updated-from={old_version}", f"--ready-file={ready_file}"]
+    env = clean_env()
     if os.name != "nt":
         try:
-            return subprocess.Popen(args, cwd=str(exe.parent), close_fds=True, start_new_session=True)
+            return subprocess.Popen(args, cwd=str(exe.parent), env=env, close_fds=True,
+                                    start_new_session=True)
         except OSError as e:
             raise UpdateError(f"exe baru tidak bisa dijalankan ({e})") from None
     flags = subprocess.CREATE_NEW_PROCESS_GROUP
     try:
         # Out of any job object, so it survives the old app closing.
-        return subprocess.Popen(args, cwd=str(exe.parent), close_fds=True,
+        return subprocess.Popen(args, cwd=str(exe.parent), env=env, close_fds=True,
                                 creationflags=flags | 0x01000000)   # CREATE_BREAKAWAY_FROM_JOB
     except OSError:
         try:
-            return subprocess.Popen(args, cwd=str(exe.parent), close_fds=True, creationflags=flags)
+            return subprocess.Popen(args, cwd=str(exe.parent), env=env, close_fds=True,
+                                    creationflags=flags)
         except OSError as e:
             raise UpdateError(f"exe baru tidak bisa dijalankan ({e})") from None
+
+
+def wait_ready(proc, ready_file, timeout=240):
+    """Wait until the new app wrote "ready <version>" to ready_file; returns the
+    version. Raises UpdateError when it ended (crashed) or took too long."""
+    import time
+    ready_file = Path(ready_file)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            text = ready_file.read_text(encoding="ascii", errors="replace").strip()
+        except OSError:
+            text = ""
+        if text.startswith("ready"):
+            return text[5:].strip()
+        code = proc.poll()
+        if code is not None:
+            raise UpdateError(f"aplikasi baru tertutup saat dibuka (kode keluar {code}, "
+                              f"0x{code & 0xFFFFFFFF:08X})")
+        time.sleep(0.5)
+    raise UpdateError(f"aplikasi baru belum siap setelah {timeout} detik")
+
+
+def end_process_tree(proc):
+    """End a started app and everything it started (a one-file exe is a launcher
+    plus its Python process)."""
+    import subprocess
+    if proc is None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        elif proc.poll() is None:
+            import signal
+            os.killpg(proc.pid, signal.SIGKILL)
+    except Exception as e:
+        LOG.warning(f"[UPDATE] could not end the new app ({e})")
+    try:
+        proc.wait(10)
+    except Exception:
+        pass
 
 
 def _process_name_win(handle):

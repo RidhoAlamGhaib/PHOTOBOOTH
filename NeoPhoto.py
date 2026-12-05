@@ -54,22 +54,8 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.4"
+APP_VERSION = "2026.12.11"
 
-
-def _print_version_and_exit():
-    """--print-version=<file>: write APP_VERSION there and quit at once (no window,
-    no folders, no log). The running app uses it to check a downloaded update."""
-    for a in sys.argv[1:]:
-        if a.startswith("--print-version="):
-            import os
-            try:
-                Path(a.split("=", 1)[1]).write_text(APP_VERSION, encoding="ascii")
-            finally:
-                os._exit(0)
-
-
-_print_version_and_exit()
 
 # --- CONFIG ---
 def _resolve_base_dir():
@@ -1188,7 +1174,13 @@ def _wait_for_old_app():
     _UPDATED_FROM = args.get("updated-from", "") or "?"
     pids = [int(p) for p in args["wait-pid"].split(",") if p.strip().isdigit()]
     stem = Path(sys.executable).stem
-    LOG.info(f"[UPDATE] started after an update from {_UPDATED_FROM}; waiting for the old app {pids}")
+    LOG.info(f"[UPDATE] started after an update from {_UPDATED_FROM} (loaded fine); "
+             f"telling the old app, then waiting for it {pids}")
+    if args.get("ready-file"):
+        try:
+            Path(args["ready-file"]).write_text(f"ready {APP_VERSION}", encoding="ascii")
+        except OSError as e:
+            LOG.error(f"[UPDATE] could not write {args['ready-file']}: {e}")
     for i, pid in enumerate(pids):
         # The app (first pid) closes within ~45 s (camera, video); its launcher just tidies up.
         gone = remote_sync.wait_pid(pid, 75 if i == 0 else 30, stem, terminate=(i == 0))
@@ -1196,7 +1188,8 @@ def _wait_for_old_app():
     import shutil
     upd = BASE_DIR / remote_sync.UPDATE_DIR
     shutil.rmtree(upd / "new", ignore_errors=True)
-    leftovers = list(upd.glob("*.zip")) + [upd / "apply_update.bat", upd / "result.txt"]
+    leftovers = (list(upd.glob("*.zip")) + list(upd.glob("ready-*.txt"))
+                 + [upd / "apply_update.bat", upd / "result.txt"])
     for f in leftovers:                   # zips and files of the old script-based update
         try:
             f.unlink()
@@ -10970,7 +10963,7 @@ class MainWindow(QMainWindow):
             import os as _o, shutil
             exe_name = Path(sys.executable).name
             upd = BASE_DIR / remote_sync.UPDATE_DIR
-            prev = None
+            prev = proc = None
             try:
                 zpath = upd / Path(str(info.get("file") or "update.zip")).name
                 LOG.info(f"[UPDATE] downloading {zpath.name} ({want_version})")
@@ -10993,30 +10986,38 @@ class MainWindow(QMainWindow):
                     with z.open(member) as src, open(new_exe, "wb") as dst:
                         shutil.copyfileobj(src, dst)
 
-                say("Mengecek file update… (bisa sampai 1 menit)")
-                got = remote_sync.exe_version(new_exe)
-                LOG.info(f"[UPDATE] downloaded exe reports version {got}")
-                if want_version and got != want_version:
-                    raise remote_sync.UpdateError(
-                        f"file update berisi versi {got}, bukan {want_version}. Naikkan APP_VERSION, "
-                        f"build ulang, lalu publish lagi")
-
-                say("Memasang update… aplikasi akan tertutup lalu terbuka lagi.")
+                say("Memasang update… aplikasi baru sedang dibuka (bisa 1–2 menit).")
                 prev = remote_sync.install_exe(BASE_DIR, new_exe, exe_name, APP_VERSION)
                 pids = [_o.getpid()]
                 mei = getattr(sys, "_MEIPASS", "")
                 if mei and Path(mei).resolve() != Path(sys.executable).resolve().parent:
                     pids.append(_o.getppid())   # one-file exe: wait for its launcher too
-                remote_sync.start_updated(BASE_DIR / exe_name, pids, APP_VERSION)
-                LOG.info(f"[UPDATE] {APP_VERSION} -> {got}: new app started (waits for pids {pids}), "
-                         f"closing this one")
+                ready = upd / f"ready-{_o.getpid()}.txt"
+                ready.unlink(missing_ok=True)
+                proc = remote_sync.start_updated(BASE_DIR / exe_name, pids, APP_VERSION, ready,
+                                                 keep_args=sys.argv[1:])
+                LOG.info(f"[UPDATE] new exe started (pid {proc.pid}), waiting until it is ready")
+                got = remote_sync.wait_ready(proc, ready, timeout=240)
+                LOG.info(f"[UPDATE] new app is ready and reports version {got}")
+                if want_version and got != want_version:
+                    raise remote_sync.UpdateError(
+                        f"file update berisi versi {got}, bukan {want_version}. Naikkan APP_VERSION, "
+                        f"build ulang, lalu publish lagi")
+                ready.unlink(missing_ok=True)
+                LOG.info(f"[UPDATE] {APP_VERSION} -> {got}: closing this app, the new one takes over")
             except Exception as e:
-                if prev is not None:
-                    remote_sync.restore_exe(BASE_DIR, exe_name, prev)
                 LOG.error(f"[UPDATE] failed: {e}")
+                if proc is not None:
+                    remote_sync.end_process_tree(proc)
+                tail = f"Aplikasi tetap versi {APP_VERSION}, tidak ada yang berubah."
+                if prev is not None:
+                    try:
+                        remote_sync.restore_exe(BASE_DIR, exe_name, prev)
+                    except Exception as e2:
+                        tail = (f"EXE LAMA BELUM KEMBALI ({e2}). Sebelum menutup aplikasi, copy "
+                                f"_update\\{prev.name} menjadi {exe_name}.")
                 shown["done"] = True
-                self._ui(lambda m=str(e): self._show_popup(
-                    home, "Update gagal", f"{m}\n\nAplikasi tetap versi {APP_VERSION}, tidak ada yang berubah."))
+                self._ui(lambda m=f"{e}\n\n{tail}": self._show_popup(home, "Update gagal", m))
                 return
             try:
                 zpath.unlink()

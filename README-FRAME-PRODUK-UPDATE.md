@@ -85,21 +85,24 @@ menulis `update.json`. Zip lama dihapus otomatis (2 terakhir disimpan).
 Di mesin: Menu Admin → **Update Aplikasi** → **Update sekarang**. Urutannya (tanpa script):
 
 1. Download zip, cek checksum.
-2. **Cek exe baru**: dijalankan sebentar untuk melaporkan versinya. Kalau tidak jalan atau
-   versinya beda dengan `update.json`, update batal dan aplikasi tetap versi lama.
-3. `NeoPhoto.exe` yang sedang jalan diganti nama ke `_update\NeoPhoto.prev-<versi lama>.exe`
+2. `NeoPhoto.exe` yang sedang jalan diganti nama ke `_update\NeoPhoto.prev-<versi lama>.exe`
    (Windows mengizinkan ganti nama exe yang sedang jalan), exe baru dipindah jadi `NeoPhoto.exe`.
-4. Exe baru dijalankan dan **menunggu** aplikasi lama tertutup (kamera dilepas dulu, maks
-   ±75 detik), aplikasi lama menutup, lalu exe baru terbuka dengan pesan "Update berhasil".
+3. Exe baru dibuka dari tempat aslinya dengan environment bersih (seperti dibuka dari Explorer).
+   Setelah semua modulnya termuat, ia melapor "siap + versi" lalu **menunggu** aplikasi lama
+   tertutup (kamera dilepas dulu) sebelum membuka layar dan kamera.
+4. Aplikasi lama menerima laporan "siap" dengan versi yang benar, lalu menutup. Aplikasi baru
+   tampil dengan pesan "Update berhasil".
 
-Kalau langkah 2–4 gagal, semua dikembalikan dan muncul "Update gagal" beserta alasannya. Detail
-ada di log harian (`logs\`, cari `[UPDATE]`). Untuk kembali ke versi lama: tutup aplikasi, copy
-`_update\NeoPhoto.prev-<versi>.exe` menjadi `NeoPhoto.exe`.
+Kalau aplikasi baru crash, tidak siap dalam 4 menit, atau versinya beda dengan `update.json`:
+aplikasi baru dimatikan, exe lama dikembalikan, dan muncul "Update gagal" beserta alasannya
+(aplikasi lama tetap jalan). Detail ada di log harian (`logs\`, cari `[UPDATE]`). Untuk kembali
+ke versi lama secara manual: tutup aplikasi, copy `_update\NeoPhoto.prev-<versi>.exe` menjadi
+`NeoPhoto.exe`.
 
 `APP_VERSION` harus sama dengan versi yang dipublish (tool menolak kalau beda), supaya mesin
 tidak menawarkan update yang sama terus.
 
-**Mesin yang masih versi 2026.12.3 atau lebih lama** memakai cara update lama yang rusak, jadi
+**Mesin yang masih versi 2026.12.10 atau lebih lama** memakai cara update lama yang rusak, jadi
 pindah ke versi ini harus manual **sekali**: copy `NeoPhoto.exe` hasil build ke folder aplikasi
 dengan nama `NeoPhoto-baru.exe`, lalu klik dua kali `pasang_update_manual.bat`. Script menutup
 NeoPhoto dengan rapi, mengganti exe, menyimpan yang lama di `_update\NeoPhoto.prev-manual.exe`,
