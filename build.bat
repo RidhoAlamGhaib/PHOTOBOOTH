@@ -12,14 +12,27 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+".venv-build\Scripts\python.exe" -c "from mediapipe.tasks.python import vision" 2>nul
+if errorlevel 1 (
+  echo WARNING: mediapipe not in .venv-build - beauty will be OFF in the exe. Install it:
+  echo   .venv-build\Scripts\python.exe -m pip install mediapipe
+  pause
+)
+".venv-build\Scripts\python.exe" tools\check_code.py
+if errorlevel 1 (
+  pause
+  exit /b 1
+)
 ".venv-build\Scripts\python.exe" -m PyInstaller --noconfirm --onefile --clean --windowed --name NeoPhoto ^
   --add-data "EDSDK\Dll;EDSDK\Dll" ^
-  --hidden-import canon_edsdk --hidden-import effects --hidden-import dnp_status --hidden-import web_bridge --hidden-import PyQt5.QtWebEngineWidgets ^
+  --add-data "stickers;stickers" --add-data "foto_bareng;foto_bareng" --add-data "models;models" ^
+  --hidden-import canon_edsdk --hidden-import effects --hidden-import stickers --hidden-import fotobareng --hidden-import remote_sync --hidden-import guide --hidden-import PyQt5.QtSvg --hidden-import beauty --hidden-import looks --hidden-import dnp_status --hidden-import web_bridge --hidden-import PyQt5.QtWebEngineWidgets ^
   --hidden-import win32print --hidden-import win32ui --hidden-import win32con ^
   --hidden-import qrcode --hidden-import truststore --hidden-import certifi ^
   --hidden-import google.oauth2.credentials --hidden-import google_auth_oauthlib.flow ^
   --hidden-import google.auth.transport.requests ^
   --hidden-import googleapiclient.discovery --hidden-import googleapiclient.http ^
+  --hidden-import mediapipe --collect-data mediapipe --collect-binaries mediapipe ^
   --collect-data googleapiclient --collect-data certifi ^
   --exclude-module tkinter ^
   NeoPhoto.py
@@ -40,6 +53,13 @@ if exist codes.json          copy /Y codes.json          dist\NeoPhoto\ >nul
 if exist thank_you.png       copy /Y thank_you.png       dist\NeoPhoto\ >nul
 if exist thank_you.txt       copy /Y thank_you.txt       dist\NeoPhoto\ >nul
 if exist fonts               xcopy /E /I /Y fonts dist\NeoPhoto\fonts >nul
+if exist backgrounds         xcopy /E /I /Y backgrounds dist\NeoPhoto\backgrounds >nul
+xcopy /E /I /Y stickers dist\NeoPhoto\stickers >nul
+xcopy /E /I /Y foto_bareng dist\NeoPhoto\foto_bareng >nul
+copy /Y tools\mati_malam.bat dist\NeoPhoto\ >nul
+copy /Y tools\pasang_jadwal_mati.bat dist\NeoPhoto\ >nul
+copy /Y tools\hapus_jadwal_mati.bat dist\NeoPhoto\ >nul
+copy /Y tools\pasang_update_manual.bat dist\NeoPhoto\ >nul
 echo.
 echo Done: dist\NeoPhoto\NeoPhoto.exe
 pause
