@@ -41,19 +41,62 @@ def bca_settings():
     return out
 
 
+LOG_LINES = []          # full exchange with BCA, written to logs/bca_test_<time>.log
+SECRETS = {}            # value -> label, masked wherever it would be written
+
+
+def _mask(value):
+    """Keep only the ends of a token / signature / Client ID: enough to match, not to reuse."""
+    v = str(value)
+    for secret, label in SECRETS.items():
+        if secret and secret in v:
+            v = v.replace(secret, f"{secret[:4]}…{secret[-4:]} ({label})" if len(secret) > 10 else f"*** ({label})")
+    return v
+
+
+def log(text=""):
+    LOG_LINES.append(str(text))           # masked when the file is written
+
+
 def post(url, body, headers):
+    """POST JSON; returns (status, parsed JSON or {}). Request and the raw answer
+    (status, every header, body as sent by the server, JSON or not) go to the log."""
     data = json.dumps(body, separators=(",", ":")).encode()
-    req = urllib.request.Request(url, data=data, method="POST",
-                                 headers=dict(headers, **{"Content-Type": "application/json"}))
+    headers = dict(headers, **{"Content-Type": "application/json"})
+    log("=" * 78)
+    log(f">>> POST {url}   ({datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})")
+    for k, v in headers.items():
+        if k.upper() in ("X-SIGNATURE",):
+            v = f"{v[:10]}…{v[-6:]}"
+        log(f">>> {k}: {v}")
+    log(f">>> body: {data.decode()}")
+    req = urllib.request.Request(url, data=data, method="POST", headers=headers)
+    started = time.time()
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
-            return r.status, json.loads(r.read().decode() or "{}")
+            status, rheaders, raw = r.status, list(r.headers.items()), r.read()
     except urllib.error.HTTPError as e:
-        try:
-            return e.code, json.loads(e.read().decode() or "{}")
-        except ValueError:
-            return e.code, {}
+        status, rheaders, raw = e.code, list(e.headers.items()), e.read()
+    except Exception as e:
+        log(f"<<< tidak tersambung: {e}")
+        return 0, {"responseMessage": f"tidak tersambung: {e}"}
+    log(f"<<< HTTP {status}   ({int((time.time() - started) * 1000)} ms)")
+    for k, v in rheaders:
+        log(f"<<< {k}: {v}")
+    text = raw.decode("utf-8", errors="replace")
+    log("<<< body:")
+    log(text if text.strip() else "(kosong)")
+    try:
+        return status, json.loads(text or "{}")
+    except ValueError:
+        return status, {"responseMessage": "(bukan JSON, lihat log)", "_raw": text}
 
+
+def write_log():
+    out = ROOT / "logs" / f"bca_test_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(_mask("\n".join(LOG_LINES)) + "\n", encoding="utf-8")
+    return out
 
 def main():
     s = bca_settings()
@@ -72,6 +115,7 @@ def main():
     base = (a.base or s.get("BCA_BASE_URL") or (s.get("BCA_PRODUCTION_URL") if s.get("BCA_IS_PRODUCTION")
                                        else s.get("BCA_SANDBOX_URL"))).rstrip("/")
     cid, secret, pem = s.get("BCA_CLIENT_ID", ""), s.get("BCA_CLIENT_SECRET", ""), s.get("BCA_PRIVATE_KEY_PEM", "")
+    SECRETS.update({cid: "Client ID", secret: "Client Secret"})
     if not (cid and secret and pem.strip()):
         sys.exit("BCA_CLIENT_ID / BCA_CLIENT_SECRET / BCA_PRIVATE_KEY_PEM di NeoPhoto.py masih kosong")
     print(f"server   {base}")
@@ -90,6 +134,8 @@ def main():
                      {"X-CLIENT-KEY": cid, "X-TIMESTAMP": ts, "X-SIGNATURE": sig})
     print(f"\n1) Access token   HTTP {code}  {out.get('responseCode')} {out.get('responseMessage')}")
     token = out.get("accessToken")
+    if token:
+        SECRETS[token] = "access token"
     if not token:
         sys.exit("   token gagal: cek Client ID, private key, dan alamat server")
     print("   token OK")
@@ -125,6 +171,8 @@ def main():
             msg = str(out.get("responseMessage", ""))
             print(f"\n2) Generate QR  CHANNEL-ID {channel}  X-PARTNER-ID {shown}")
             print(f"   HTTP {code}  {out.get('responseCode')} {msg}")
+            if out.get("_raw"):
+                print("   " + out["_raw"].strip().replace("\n", "\n   ")[:600])
             if out.get("qrContent"):
                 print("   BERHASIL: QR dibuat.")
                 found = (channel, shown)
@@ -142,4 +190,8 @@ def main():
               "aplikasi ini, dan pastikan produk QRIS MPM sudah aktif untuk aplikasinya.")
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        if LOG_LINES:
+            print(f"\nLog lengkap jawaban BCA: {write_log()}")
