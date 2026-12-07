@@ -6,6 +6,8 @@ Uses the BCA_* values in NeoPhoto.py (keys stay there, nothing is printed).
     py tools\\bca_test.py --partner 0001        (try another X-PARTNER-ID)
     py tools\\bca_test.py --partner 0001 --channel 95251
     py tools\\bca_test.py --base https://sandbox.bca.co.id      (another BCA server)
+    py tools\\bca_test.py --base https://sandbox.bca.co.id --partner 0062 --try-common
+                                     (tries 0062, the Client ID and the merchant ID as X-PARTNER-ID)
 """
 
 import argparse
@@ -56,8 +58,12 @@ def post(url, body, headers):
 def main():
     s = bca_settings()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--partner", default=s.get("BCA_PARTNER_ID", ""))
-    ap.add_argument("--channel", default=s.get("BCA_CHANNEL_ID", "95251"))
+    ap.add_argument("--partner", default=s.get("BCA_PARTNER_ID", ""),
+                    help="X-PARTNER-ID; several separated by commas are tried one by one")
+    ap.add_argument("--channel", default=s.get("BCA_CHANNEL_ID", "95251"),
+                    help="CHANNEL-ID; several separated by commas are tried")
+    ap.add_argument("--try-common", action="store_true",
+                    help="also try X-PARTNER-ID = Client ID and = merchantId")
     ap.add_argument("--merchant", default=s.get("BCA_MERCHANT_ID", ""))
     ap.add_argument("--terminal", default=s.get("BCA_TERMINAL_ID", ""))
     ap.add_argument("--base", default="", help="server, e.g. https://sandbox.bca.co.id (default: NeoPhoto.py)")
@@ -88,31 +94,52 @@ def main():
         sys.exit("   token gagal: cek Client ID, private key, dan alamat server")
     print("   token OK")
 
-    # 2. generate QR (Rp1.000, valid 10 minutes)
-    ts = now()
-    until = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
-             + datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S+07:00")
-    body = {"partnerReferenceNo": datetime.datetime.now().strftime("%Y%m%d%H%M%S") + f"{random.randint(0, 10**8 - 1):08d}",
-            "amount": {"value": "1000.00", "currency": "IDR"},
-            "merchantId": a.merchant, "terminalId": a.terminal,
-            "validityPeriod": until, "additionalInfo": {"qrOption": "C"}}
-    minified = json.dumps(body, separators=(",", ":"))
-    digest = hashlib.sha256(minified.encode()).hexdigest().lower()
+    # 2. generate QR (Rp1.000, valid 10 minutes), once per X-PARTNER-ID / CHANNEL-ID to try
+    partners = [p.strip() for p in str(a.partner).split(",") if p.strip()] or [""]
+    if a.try_common:
+        for extra in (cid, a.merchant, a.merchant.lstrip("0")):
+            if extra and extra not in partners:
+                partners.append(extra)
+    channels = [c.strip() for c in str(a.channel).split(",") if c.strip()]
     path = s["BCA_PATH_GENERATE"]
-    hsig = base64.b64encode(hmac.new(secret.encode(), f"POST:{path}:{token}:{digest}:{ts}".encode(),
-                                     hashlib.sha512).digest()).decode()
-    ext = f"{int(time.time() * 1000):013d}{random.randint(0, 10 ** 19 - 1):019d}"
-    code, out = post(base + path, body, {
-        "Authorization": f"Bearer {token}", "X-TIMESTAMP": ts, "X-SIGNATURE": hsig,
-        "X-PARTNER-ID": a.partner, "X-EXTERNAL-ID": ext, "CHANNEL-ID": a.channel})
-    print(f"\n2) Generate QR    HTTP {code}  {out.get('responseCode')} {out.get('responseMessage')}")
-    if out.get("qrContent"):
-        print("   BERHASIL: QR dibuat. Isi BCA_PARTNER_ID dan BCA_CHANNEL_ID ini di NeoPhoto.py.")
-    elif "Unknown client" in str(out.get("responseMessage")):
-        print("   CHANNEL-ID + X-PARTNER-ID tidak cocok dengan data BCA untuk Client ID ini.")
-    elif str(out.get("responseCode", "")).startswith("404"):
-        print("   Header sudah diterima; Merchant / Terminal ID tidak dikenal di server ini.")
-
+    found = None
+    for channel in channels:
+        for partner in partners:
+            ts = now()
+            until = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
+                     + datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S+07:00")
+            body = {"partnerReferenceNo": datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+                    + f"{random.randint(0, 10**8 - 1):08d}",
+                    "amount": {"value": "1000.00", "currency": "IDR"},
+                    "merchantId": a.merchant, "terminalId": a.terminal,
+                    "validityPeriod": until, "additionalInfo": {"qrOption": "C"}}
+            minified = json.dumps(body, separators=(",", ":"))
+            digest = hashlib.sha256(minified.encode()).hexdigest().lower()
+            hsig = base64.b64encode(hmac.new(secret.encode(), f"POST:{path}:{token}:{digest}:{ts}".encode(),
+                                             hashlib.sha512).digest()).decode()
+            ext = f"{int(time.time() * 1000):013d}{random.randint(0, 10 ** 19 - 1):019d}"
+            code, out = post(base + path, body, {
+                "Authorization": f"Bearer {token}", "X-TIMESTAMP": ts, "X-SIGNATURE": hsig,
+                "X-PARTNER-ID": partner, "X-EXTERNAL-ID": ext, "CHANNEL-ID": channel})
+            shown = "Client ID" if partner == cid else (partner or "(kosong)")
+            msg = str(out.get("responseMessage", ""))
+            print(f"\n2) Generate QR  CHANNEL-ID {channel}  X-PARTNER-ID {shown}")
+            print(f"   HTTP {code}  {out.get('responseCode')} {msg}")
+            if out.get("qrContent"):
+                print("   BERHASIL: QR dibuat.")
+                found = (channel, shown)
+            elif "Unknown client" in msg:
+                print("   pasangan CHANNEL-ID + X-PARTNER-ID ini tidak dikenal BCA untuk Client ID ini")
+            elif str(out.get("responseCode", "")).startswith("404"):
+                print("   pasangan ini DITERIMA; merchantId / terminalId tidak dikenal di server ini")
+                found = found or (channel, shown)
+            time.sleep(1)
+    if found:
+        print(f"\nPakai: BCA_CHANNEL_ID = \"{found[0]}\" dan BCA_PARTNER_ID = "
+              f"{'BCA_CLIENT_ID (nilai Client ID)' if found[1] == 'Client ID' else repr(found[1])} di NeoPhoto.py")
+    else:
+        print("\nBelum ada yang lolos. Tanyakan ke BCA: X-PARTNER-ID dan CHANNEL-ID untuk QRIS MPM "
+              "aplikasi ini, dan pastikan produk QRIS MPM sudah aktif untuk aplikasinya.")
 
 if __name__ == "__main__":
     main()
