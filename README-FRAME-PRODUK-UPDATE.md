@@ -135,6 +135,24 @@ Gambar ubin panduan singkat: `guide\tip_<nama>.png`, nama: `sticker`, `start`, `
 `poses`, `tapnum`, `reset`, `next`, `swap`, `zoom`, `addsticker`, `chooseframe`, `scanqr`, `room`,
 `phoneshutter`, `phonedone`, `burst`.
 
+## Halaman soft file (QR → website)
+
+QR di hasil cetak dan di layar selesai sekarang membuka `<website>/s/<kode>` (bukan folder
+Drive langsung). Customer lihat thumbnail foto, video, foto individu, sisa waktu sebelum dihapus
+(gratis **3 hari**), dan bisa daftar/masuk member untuk menyimpannya **3 bulan**.
+
+- Butuh `BOOTH_SITE_URL` + website versi baru (`php artisan migrate`, tabel `softfile_sessions`).
+  Tanpa itu QR tetap ke folder Drive seperti dulu.
+- Lama simpan diatur di website `.env`: `SOFTFILE_DAYS=3`, `SOFTFILE_HOLD_DAYS=90`. Thumbnail
+  dibaca pakai `FRAMES_DRIVE_API_KEY` (atau `SOFTFILE_DRIVE_API_KEY`).
+- Booth mengirim link ke website tepat setelah folder Drive dibuat; kalau internet putus, antre di
+  `pending_softfile.json` dan dikirim lagi. Selama belum sampai, halamannya bilang "sedang disiapkan".
+- Tiap jam booth tanya website folder mana yang sudah lewat waktunya, menghapusnya dari Drive, lalu
+  lapor balik. Folder yang disimpan member **tidak pernah** dihapus, juga oleh pembersihan
+  `cleanup.drive_days`.
+- Setting → Google Drive & soft file: "QR soft file membuka halaman website" (Ya/Tidak) dan
+  "Teks layar selesai: soft file disimpan (hari)" (samakan dengan `SOFTFILE_DAYS`).
+
 ## Log
 
 | Log | Arti |
@@ -145,6 +163,8 @@ Gambar ubin panduan singkat: `guide\tip_<nama>.png`, nama: `sticker`, `start`, `
 | `[UPDATE] 2026.12.2 -> 2026.12.3: restarting` | update dipasang |
 | `Frame: ID folder / API key belum diisi` | isi di Setting |
 | `Produk & update: Google Drive belum login` | Menu Admin → Login Google Drive |
+| `[SOFTFILE] page ready: https://…/s/…` | link halaman soft file sampai di website |
+| `[SOFTFILE] Drive: removed N session folder(s) past their time` | folder lewat 3 hari dihapus |
 
 ## PC mati otomatis tiap malam
 

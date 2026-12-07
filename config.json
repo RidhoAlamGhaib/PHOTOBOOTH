@@ -212,5 +212,10 @@
     "enabled": true,
     "auto": true,
     "read_seconds": 5
+  },
+  "softfile": {
+    "page": true,
+    "days": 3,
+    "hold_label": "3 bulan"
   }
 }

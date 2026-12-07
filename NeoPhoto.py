@@ -421,6 +421,15 @@ _FALLBACK_DEFAULTS = {
     },
     # Automatic storage cleanup (runs at start-up and every 24 h).
     # Session folders/files older than N days are removed. 0 = keep forever.
+    # Soft file page: the QR on the print opens <site>/s/<code> (photos, time left,
+    # member hold) instead of the bare Drive folder. Needs BOOTH_SITE_URL. The website
+    # decides how long the photos stay; this booth removes the Drive folders it lists as
+    # due (checked every hour). days / hold_label are only the text on the done screen.
+    "softfile": {
+        "page":       True,
+        "days":       3,
+        "hold_label": "3 bulan",
+    },
     "cleanup": {
         "enabled":                False,
         "drive_days":             30,    # session folders in Google Drive
@@ -644,6 +653,9 @@ SETTINGS_SPEC = [
     ("Google Drive & soft file", [
         ("gdrive.enabled", "Upload ke Google Drive", "choice", _YES_NO),
         ("gdrive.event_name", "Nama event (folder Drive)", "text", None),
+        ("softfile.page", "QR soft file membuka halaman website (sisa waktu, simpan member)",
+         "choice", _YES_NO),
+        ("softfile.days", "Teks layar selesai: soft file disimpan (hari)", "int", None),
         ("individual_photos.upload_all", "Soft file: semua foto, termasuk yang tidak dipilih customer",
          "choice", [(False, "Hanya yang dipilih"), (True, "Semua foto")]),
         ("individual_photos.edit_all_photos", "Halaman edit: foto yang bisa ditukar ke frame",
@@ -1426,6 +1438,60 @@ def _write_session_queue(items):
             SESSIONS_QUEUE.unlink()
     except Exception as e:
         LOG.error(f"[DB] queue write failed: {e}")
+
+
+SOFTFILE_QUEUE = BASE_DIR / "pending_softfile.json"   # page links not sent yet, folders removed
+_softfile_lock = threading.Lock()
+_SOFTFILE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
+
+
+def _softfile_cfg():
+    return CONFIG.get("softfile", {}) or {}
+
+
+def _softfile_page_on():
+    """QR -> website soft file page (needs the website connection)."""
+    return bool(_softfile_cfg().get("page", True)) and bool(BOOTH_SITE_URL)
+
+
+def _softfile_code():
+    """Short code for <site>/s/<code>: 9 characters, no look-alikes (0/O, 1/l/I)."""
+    import secrets
+    return "".join(secrets.choice(_SOFTFILE_ALPHABET) for _ in range(9))
+
+
+def _read_softfile_queue():
+    try:
+        data = json.loads(SOFTFILE_QUEUE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {"register": list(data.get("register") or []),
+                    "deleted": list(data.get("deleted") or [])}
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        LOG.warning(f"[SOFTFILE] queue unreadable: {e}")
+    return {"register": [], "deleted": []}
+
+
+def _write_softfile_queue(q):
+    try:
+        if q.get("register") or q.get("deleted"):
+            tmp = SOFTFILE_QUEUE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(q, ensure_ascii=False), encoding="utf-8")
+            _os.replace(tmp, SOFTFILE_QUEUE)
+        elif SOFTFILE_QUEUE.exists():
+            SOFTFILE_QUEUE.unlink()
+    except Exception as e:
+        LOG.error(f"[SOFTFILE] queue write failed: {e}")
+
+
+def _softfile_queue_edit(fn):
+    """Change the queue file under the lock: fn(queue) edits it in place."""
+    with _softfile_lock:
+        q = _read_softfile_queue()
+        fn(q)
+        _write_softfile_queue(q)
+        return q
 
 
 def queue_session_upload(record):
@@ -3041,11 +3107,38 @@ class GDriveUploader:
                 return None
 
     @_drive_serial
-    def delete_old_session_folders(self, older_than_days, permanent=True):
+    def delete_folder(self, folder_id, permanent=True):
+        """Remove one session folder (and what is in it). True when it is gone,
+        also when it was already gone; False on an error (try again later)."""
+        self._ensure_service()
+        if self._service is None:
+            return False
+        try:
+            if permanent:
+                self._service.files().delete(fileId=folder_id, supportsAllDrives=True).execute()
+            else:
+                self._service.files().update(fileId=folder_id, body={"trashed": True},
+                                             supportsAllDrives=True).execute()
+            return True
+        except Exception as e:
+            status = str(getattr(getattr(e, "resp", None), "status", ""))
+            if status == "404":
+                return True                     # already removed (another booth, or by hand)
+            if status == "403":
+                # Made by another booth's Google login: the drive.file scope can't touch it.
+                LOG.info(f"[SOFTFILE] Drive: {folder_id} belongs to another login, skipped")
+                return None
+            LOG.warning(f"[SOFTFILE] Drive: could not remove {folder_id}: {e}")
+            return False
+
+    @_drive_serial
+    def delete_old_session_folders(self, older_than_days, permanent=True, skip_ids=()):
         """Remove session folders this app created in the event folder that are
         older than N days. Only folders named like a session
         (<event>-YYYYmmdd_HHMMSS-xxxx) are touched; the drive.file scope also
-        limits the app to files it created itself. Returns (removed, failed)."""
+        limits the app to files it created itself. Folders in skip_ids (kept by a
+        member on the website) stay. Returns (removed, failed)."""
+        skip_ids = set(skip_ids or ())
         import re as _re
         self._ensure_service()
         if self._service is None:
@@ -3072,7 +3165,7 @@ class GDriveUploader:
                 LOG.error(f"[CLEANUP] Drive list failed: {e}")
                 break
             for f in res.get("files", []):
-                if not pat.match(f.get("name", "")):
+                if not pat.match(f.get("name", "")) or f.get("id") in skip_ids:
                     continue
                 try:
                     if permanent:
@@ -3651,6 +3744,18 @@ class MainWindow(QMainWindow):
         self._cleanup_timer.timeout.connect(self._run_cleanup)
         self._cleanup_timer.start()
         QTimer.singleShot(20000, self._run_cleanup)
+        # Soft file page: send page links still waiting, remove Drive folders past their
+        # time (the website says which), every hour.
+        self._softfile_held = None          # folder ids a member keeps (website)
+        self._softfile_held_at = 0.0
+        self._softfile_busy = False
+        self._softfile_sending = False
+        self._cleanup_after_held = False
+        self._softfile_timer = QTimer(self)
+        self._softfile_timer.setInterval(60 * 60 * 1000)
+        self._softfile_timer.timeout.connect(self._run_softfile_cleanup)
+        self._softfile_timer.start()
+        QTimer.singleShot(90 * 1000, self._run_softfile_cleanup)
         QTimer.singleShot(1500, self._report_update_result)
         # Face model for stickers / beauty: load it in the background now.
         QTimer.singleShot(3000, lambda: threading.Thread(target=beauty.warm_up, daemon=True).start())
@@ -3877,6 +3982,9 @@ class MainWindow(QMainWindow):
         if getattr(self, "_cleanup_running", False):
             return
         self._cleanup_running = True
+        # Folders a member keeps (from the website, see _run_softfile_cleanup). Not known
+        # lately while the page is in use: leave Drive alone rather than remove one.
+        held = self._softfile_held if time.time() - self._softfile_held_at < 3 * 3600 else None
 
         def _work():
             try:
@@ -3887,12 +3995,18 @@ class MainWindow(QMainWindow):
                 gd = _load_gdrive_config()
                 tok = Path(gd.get("token_path", "oauth_token.json"))
                 tok = tok if tok.is_absolute() else BASE_DIR / tok
+                if days > 0 and _softfile_page_on() and held is None:
+                    LOG.info("[CLEANUP] Drive skipped: member-kept folders not known yet "
+                             "(website not reached); runs again once they are")
+                    self._cleanup_after_held = True
+                    days = 0
                 # Only with a saved login: never pop a browser sign-in from here.
                 if days > 0 and gd.get("enabled", False) and tok.exists():
                     up = GDriveUploader(gd.get("client_secrets_path", "client_secret.json"),
                                         gd.get("folder_id"), gd.get("token_path", "oauth_token.json"))
                     ok, bad = up.delete_old_session_folders(
-                        days, permanent=bool(cfg.get("drive_permanent_delete", True)))
+                        days, permanent=bool(cfg.get("drive_permanent_delete", True)),
+                        skip_ids=held or ())
                     LOG.info(f"[CLEANUP] Drive: removed {ok} session folder(s) older than "
                              f"{days} days" + (f", {bad} failed" if bad else ""))
             except Exception as e:
@@ -6066,6 +6180,7 @@ class MainWindow(QMainWindow):
     def _flush_sessions_now(self):
         if self.web_bridge is not None:
             self._flush_sessions_bridge()
+            self._flush_softfile()
         elif SESSIONS_URL:
             threading.Thread(target=flush_session_uploads, daemon=True).start()
 
@@ -6096,6 +6211,115 @@ class MainWindow(QMainWindow):
                 LOG.warning(f"[DB] upload of {sid} failed (HTTP {status}: {hint}), will retry")
 
         self.web_bridge.call("/booth/session", rec, done)
+
+    # ================= SOFT FILE PAGE (website /s/<code>) =================
+    def _flush_softfile(self):
+        """Send waiting soft file page links to the website, one by one. Until one
+        arrives, its page says "sedang disiapkan" and looks again by itself."""
+        if self.web_bridge is None or self._softfile_sending:
+            return
+        items = _read_softfile_queue()["register"]
+        if not items:
+            return
+        item = items[0]
+        self._softfile_sending = True
+
+        def done(status, data, err):
+            self._softfile_sending = False
+            st = int(status or 0)
+            ok = 200 <= st < 300 and isinstance(data, dict) and bool(data.get("ok"))
+            stale = time.time() - float(item.get("created_ts") or 0) > 14 * 86400
+            if ok or st in (409, 422) or stale:
+                _softfile_queue_edit(lambda q: q.__setitem__(
+                    "register", [r for r in q["register"] if r != item]))
+                if ok:
+                    LOG.info(f"[SOFTFILE] page ready: {data.get('url') or item.get('code')}")
+                else:
+                    LOG.error(f"[SOFTFILE] link {item.get('code')} dropped "
+                              f"(HTTP {st}: {data or err or 'too old'})")
+                self._softfile_retry = 0
+                QTimer.singleShot(0, self._flush_softfile)
+            else:
+                LOG.warning(f"[SOFTFILE] link {item.get('code')} not sent (HTTP {st}: "
+                            f"{err or data}), will retry")
+                # Soon a couple of times (the customer may be scanning now), then with
+                # the 5-minute session timer.
+                self._softfile_retry = getattr(self, "_softfile_retry", 0) + 1
+                if self._softfile_retry <= 3:
+                    QTimer.singleShot(20000 * self._softfile_retry, self._flush_softfile)
+
+        try:
+            self.web_bridge.call("/booth/softfile", item, done)
+        except Exception as e:
+            self._softfile_sending = False
+            LOG.warning(f"[SOFTFILE] send failed: {e}")
+
+    def _run_softfile_cleanup(self):
+        """Every hour: ask the website which session folders are past their time
+        (and which a member keeps), remove those from Drive, report them back."""
+        if (self.web_bridge is None or self._softfile_busy or not BOOTH_SITE_URL
+                or getattr(self, "_shut_down", False)):
+            return
+        self._flush_softfile()
+        gd = _load_gdrive_config()
+        tok = Path(gd.get("token_path", "oauth_token.json"))
+        tok = tok if tok.is_absolute() else BASE_DIR / tok
+        can_delete = bool(gd.get("enabled", False)) and tok.exists()
+        payload = {"booth_name": str(CONFIG.get("booth_name", "") or "").strip(),
+                   "deleted": _read_softfile_queue()["deleted"][:500]}
+        self._softfile_busy = True
+
+        def done(status, data, err):
+            st = int(status or 0)
+            if not (200 <= st < 300 and isinstance(data, dict) and data.get("ok")):
+                self._softfile_busy = False
+                LOG.warning(f"[SOFTFILE] due list failed (HTTP {st}: {err or data})")
+                return
+            sent = set(payload["deleted"])
+            if sent:
+                _softfile_queue_edit(lambda q: q.__setitem__(
+                    "deleted", [d for d in q["deleted"] if d not in sent]))
+            self._softfile_held = {str(x) for x in (data.get("held") or [])}
+            self._softfile_held_at = time.time()
+            if self._cleanup_after_held:
+                self._cleanup_after_held = False
+                QTimer.singleShot(0, self._run_cleanup)
+            due = [str(x) for x in (data.get("due") or []) if str(x) not in self._softfile_held]
+            if not due or not can_delete:
+                self._softfile_busy = False
+                return
+            threading.Thread(target=self._softfile_delete, args=(due, gd), daemon=True).start()
+
+        try:
+            self.web_bridge.call("/booth/softfile/due", payload, done)
+        except Exception as e:
+            self._softfile_busy = False
+            LOG.warning(f"[SOFTFILE] due list failed: {e}")
+
+    def _softfile_delete(self, due, gd):
+        """Worker thread: remove the due folders from Drive."""
+        removed = []
+        try:
+            up = GDriveUploader(gd.get("client_secrets_path", "client_secret.json"),
+                                gd.get("folder_id"), gd.get("token_path", "oauth_token.json"))
+            permanent = bool((CONFIG.get("cleanup", {}) or {}).get("drive_permanent_delete", True))
+            for fid in due:
+                if up.delete_folder(fid, permanent=permanent) is True:
+                    removed.append(fid)
+            if removed:
+                _softfile_queue_edit(lambda q: q["deleted"].extend(
+                    x for x in removed if x not in q["deleted"]))
+            LOG.info(f"[SOFTFILE] Drive: removed {len(removed)}/{len(due)} session folder(s) "
+                     f"past their time")
+        except Exception as e:
+            LOG.error(f"[SOFTFILE] Drive cleanup failed: {e}")
+        finally:
+            self._ui(lambda r=bool(removed): self._softfile_deleted(r))
+
+    def _softfile_deleted(self, report):
+        self._softfile_busy = False
+        if report:                                  # tell the website now, not in an hour
+            QTimer.singleShot(3000, self._run_softfile_cleanup)
 
     def _session_db_record(self, stage="done"):
         """Session data for the online database. "paid": right after payment
@@ -9846,6 +10070,8 @@ class MainWindow(QMainWindow):
         self._pending_layout = dict(self.current_layout) if self.current_layout else None
         self._pending_folder_id = None
         self._pending_folder_url = None
+        self._pending_share_url = None          # website soft file page (QR target)
+        self._pending_share_item = None
         self._pending_uploader = None
         self._pending_upload_reason = None
         self._pending_all_shots = list(self.all_shots or self.captured_frames)
@@ -9919,10 +10145,23 @@ class MainWindow(QMainWindow):
             reason = "upload Drive dimatikan di config"
             LOG.info("[GDRIVE] disabled in config")
 
+        # QR to the website's soft file page (photos, time left, member hold) rather
+        # than the bare Drive folder. The page link goes to the website right after.
+        share_url = share_item = None
+        if folder_id and _softfile_page_on() and getattr(self, "web_bridge", None) is not None:
+            code = _softfile_code()
+            share_url = f"{_site_url(BOOTH_SITE_URL)}/s/{code}"
+            share_item = {"code": code, "folder_id": folder_id, "session_id": self._session_id,
+                          "booth_name": str(CONFIG.get("booth_name", "") or "").strip(),
+                          "outlet": str(CONFIG.get("outlet", "") or "").strip(),
+                          "created_ts": int(time.time())}
+
         # Store results (BG thread → main thread access ok since we only
         # read after this thread signals via QTimer).
         self._pending_folder_id = folder_id
         self._pending_folder_url = folder_url
+        self._pending_share_url = share_url
+        self._pending_share_item = share_item
         self._pending_uploader = uploader
         self._pending_upload_reason = reason
 
@@ -9942,7 +10181,15 @@ class MainWindow(QMainWindow):
     def _after_folder_prep(self):
         """UI step: now we have (maybe) folder_url. Stamp + print + save."""
         ts = self._pending_ts
-        folder_url = self._pending_folder_url
+        # The QR on the print: the soft file page, or the Drive folder without one.
+        folder_url = getattr(self, "_pending_share_url", None) or self._pending_folder_url
+        item = getattr(self, "_pending_share_item", None)
+        if item:
+            self._pending_share_item = None
+            _softfile_queue_edit(lambda q: q["register"].append(item))
+            self._softfile_retry = 0
+            self._flush_softfile()
+            LOG.info(f"[SOFTFILE] QR -> {self._pending_share_url}")
         canvas_for_print = self.temp_canvas
         password = self._session_password
         layout_snap = self._pending_layout
@@ -10108,8 +10355,16 @@ class MainWindow(QMainWindow):
             qpix = QPixmap.fromImage(qimg.copy())
             self.done_qr_label.setStyleSheet(f"background: white; border: 4px solid {COLORS['pink_soft']}; border-radius: 22px; padding: 16px;")
             self.done_qr_label.setPixmap(qpix)
-            self.done_qr_status.setText("Scan QR ini untuk download foto & video. "
-                                        "Video mungkin masih diupload — tunggu sebentar lalu refresh.")
+            if "/s/" in folder_url:
+                sf = _softfile_cfg()
+                days = int(sf.get("days", 3) or 3)
+                hold = str(sf.get("hold_label", "") or "3 bulan")
+                self.done_qr_status.setText(
+                    f"Scan untuk lihat & download foto + video. Disimpan {days} hari — "
+                    f"daftar member biar aman {hold}.")
+            else:
+                self.done_qr_status.setText("Scan QR ini untuk download foto & video. "
+                                            "Video mungkin masih diupload — tunggu sebentar lalu refresh.")
         except Exception as e:
             LOG.error(f"[DONE] QR render failed: {e}")
             self.done_qr_label.clear()
@@ -10132,7 +10387,7 @@ class MainWindow(QMainWindow):
         self.done_password_label.setText(getattr(self, "_session_password", "------"))
         # QR — only if folder URL was successfully created during prep.
         folder_url = getattr(self, "_pending_folder_url", None)
-        self._render_done_qr(folder_url)
+        self._render_done_qr(getattr(self, "_pending_share_url", None) or folder_url)
 
         self.done_status.setText("GENERATE VIDEO…")
         self.stack.setCurrentIndex(self.SCREEN_DONE)
