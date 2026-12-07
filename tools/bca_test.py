@@ -5,6 +5,7 @@ Uses the BCA_* values in NeoPhoto.py (keys stay there, nothing is printed).
     py tools\\bca_test.py                       (X-PARTNER-ID from NeoPhoto.py)
     py tools\\bca_test.py --partner 0001        (try another X-PARTNER-ID)
     py tools\\bca_test.py --partner 0001 --channel 95251
+    py tools\\bca_test.py --base https://sandbox.bca.co.id      (another BCA server)
 """
 
 import argparse
@@ -59,9 +60,10 @@ def main():
     ap.add_argument("--channel", default=s.get("BCA_CHANNEL_ID", "95251"))
     ap.add_argument("--merchant", default=s.get("BCA_MERCHANT_ID", ""))
     ap.add_argument("--terminal", default=s.get("BCA_TERMINAL_ID", ""))
+    ap.add_argument("--base", default="", help="server, e.g. https://sandbox.bca.co.id (default: NeoPhoto.py)")
     a = ap.parse_args()
 
-    base = (s.get("BCA_BASE_URL") or (s.get("BCA_PRODUCTION_URL") if s.get("BCA_IS_PRODUCTION")
+    base = (a.base or s.get("BCA_BASE_URL") or (s.get("BCA_PRODUCTION_URL") if s.get("BCA_IS_PRODUCTION")
                                        else s.get("BCA_SANDBOX_URL"))).rstrip("/")
     cid, secret, pem = s.get("BCA_CLIENT_ID", ""), s.get("BCA_CLIENT_SECRET", ""), s.get("BCA_PRIVATE_KEY_PEM", "")
     if not (cid and secret and pem.strip()):

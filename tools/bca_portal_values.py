@@ -7,6 +7,10 @@ printed; the access token and signature printed here expire after a few minutes.
     py tools\\bca_portal_values.py                     (gets an access token itself)
     py tools\\bca_portal_values.py --token <token>     (token from the portal's access-token call)
     py tools\\bca_portal_values.py --amount 1000 --partner <X-PARTNER-ID> --channel 95251
+    py tools\\bca_portal_values.py --base https://sandbox.bca.co.id   (server the portal calls)
+
+The access token only works on the server that issued it: use --base with the host shown
+in the portal's "Request URL" (sandbox.bca.co.id for the developer portal sandbox).
 
 Paste every value within ~5 minutes (X-TIMESTAMP must still be current), and paste
 the body exactly as printed: the signature is computed over it.
@@ -37,6 +41,8 @@ def main():
     ap.add_argument("--merchant", default=s.get("BCA_MERCHANT_ID", ""))
     ap.add_argument("--terminal", default=s.get("BCA_TERMINAL_ID", ""))
     ap.add_argument("--minutes", type=int, default=10, help="QR valid for (BCA allows 5-120)")
+    ap.add_argument("--base", default="", help="server for the token, e.g. https://sandbox.bca.co.id "
+                                               "(default: the one in NeoPhoto.py)")
     a = ap.parse_args()
 
     cid, secret = s.get("BCA_CLIENT_ID", ""), s.get("BCA_CLIENT_SECRET", "")
@@ -57,8 +63,9 @@ def main():
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import padding
         key = serialization.load_pem_private_key(pem.strip().encode(), password=None)
-        base = (s.get("BCA_BASE_URL") or (s.get("BCA_PRODUCTION_URL") if s.get("BCA_IS_PRODUCTION")
-                                           else s.get("BCA_SANDBOX_URL"))).rstrip("/")
+        base = (a.base or s.get("BCA_BASE_URL") or (s.get("BCA_PRODUCTION_URL") if s.get("BCA_IS_PRODUCTION")
+                                                     else s.get("BCA_SANDBOX_URL"))).rstrip("/")
+        print(f"Access token diambil dari {base}  (harus sama dengan host di 'Request URL' portal)\n")
         ts = stamp(datetime.datetime.now(wib))
         sig = base64.b64encode(key.sign(f"{cid}|{ts}".encode(), padding.PKCS1v15(), hashes.SHA256())).decode()
         code, out = post(base + s["BCA_PATH_TOKEN"], {"grantType": "client_credentials"},
@@ -86,7 +93,8 @@ def main():
 
     rows = [("X-SIGNATURE", signature), ("CHANNEL-ID", a.channel), ("Authorization", f"Bearer {token}"),
             ("X-PARTNER-ID", a.partner), ("X-TIMESTAMP", ts), ("X-EXTERNAL-ID", external)]
-    print(f"Isi form QRIS MPM Generate (berlaku ~5 menit, dibuat {ts}):\n")
+    print(f"Isi form QRIS MPM Generate (berlaku ~5 menit, dibuat {ts}).")
+    print("Authorization: paste SEMUANYA termasuk kata 'Bearer' dan spasinya.\n")
     for name, value in rows:
         print(f"{name}\n{value}\n")
     print("body (paste persis, satu baris)")
