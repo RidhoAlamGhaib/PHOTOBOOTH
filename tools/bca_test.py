@@ -8,6 +8,8 @@ Uses the BCA_* values in NeoPhoto.py (keys stay there, nothing is printed).
     py tools\\bca_test.py --base https://sandbox.bca.co.id      (another BCA server)
     py tools\\bca_test.py --base https://sandbox.bca.co.id --partner 0062 --try-common
                                      (tries 0062, the Client ID and the merchant ID as X-PARTNER-ID)
+    py tools\\bca_test.py --base https://sandbox.bca.co.id --token-method both
+                                     (SNAP token and the older Basic token, each used for Generate QR)
 """
 
 import argparse
@@ -62,7 +64,17 @@ def post(url, body, headers):
     """POST JSON; returns (status, parsed JSON or {}). Request and the raw answer
     (status, every header, body as sent by the server, JSON or not) go to the log."""
     data = json.dumps(body, separators=(",", ":")).encode()
-    headers = dict(headers, **{"Content-Type": "application/json"})
+    return _send(url, data, dict(headers, **{"Content-Type": "application/json"}))
+
+
+def post_form(url, fields, headers):
+    """POST application/x-www-form-urlencoded (BCA's older OAuth token call)."""
+    import urllib.parse
+    data = urllib.parse.urlencode(fields).encode()
+    return _send(url, data, dict(headers, **{"Content-Type": "application/x-www-form-urlencoded"}))
+
+
+def _send(url, data, headers):
     log("=" * 78)
     log(f">>> POST {url}   ({datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})")
     for k, v in headers.items():
@@ -105,6 +117,9 @@ def main():
                     help="X-PARTNER-ID; several separated by commas are tried one by one")
     ap.add_argument("--channel", default=s.get("BCA_CHANNEL_ID", "95251"),
                     help="CHANNEL-ID; several separated by commas are tried")
+    ap.add_argument("--token-method", choices=("snap", "legacy", "both"), default="snap",
+                    help="access token: SNAP b2b (RSA signature), the older /api/oauth/token "
+                         "(Basic), or both, each then used for Generate QR")
     ap.add_argument("--try-common", action="store_true",
                     help="also try X-PARTNER-ID = Client ID and = merchantId")
     ap.add_argument("--merchant", default=s.get("BCA_MERCHANT_ID", ""))
@@ -127,18 +142,37 @@ def main():
     now = lambda: datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7))).strftime(
         "%Y-%m-%dT%H:%M:%S+07:00")
 
-    # 1. access token
-    ts = now()
-    sig = base64.b64encode(key.sign(f"{cid}|{ts}".encode(), padding.PKCS1v15(), hashes.SHA256())).decode()
-    code, out = post(base + s["BCA_PATH_TOKEN"], {"grantType": "client_credentials"},
-                     {"X-CLIENT-KEY": cid, "X-TIMESTAMP": ts, "X-SIGNATURE": sig})
-    print(f"\n1) Access token   HTTP {code}  {out.get('responseCode')} {out.get('responseMessage')}")
-    token = out.get("accessToken")
-    if token:
-        SECRETS[token] = "access token"
-    if not token:
-        sys.exit("   token gagal: cek Client ID, private key, dan alamat server")
-    print("   token OK")
+    # 1. access token(s)
+    tokens = []
+    if a.token_method in ("snap", "both"):
+        ts = now()
+        sig = base64.b64encode(key.sign(f"{cid}|{ts}".encode(), padding.PKCS1v15(), hashes.SHA256())).decode()
+        code, out = post(base + s["BCA_PATH_TOKEN"], {"grantType": "client_credentials"},
+                         {"X-CLIENT-KEY": cid, "X-TIMESTAMP": ts, "X-SIGNATURE": sig})
+        print(f"\n1) Access token SNAP  (/openapi/v1.0/access-token/b2b, signature RSA)")
+        print(f"   HTTP {code}  {out.get('responseCode')} {out.get('responseMessage')}")
+        if out.get("accessToken"):
+            SECRETS[out["accessToken"]] = "access token SNAP"
+            tokens.append(("SNAP", out["accessToken"]))
+            print("   token OK")
+        else:
+            print("   token gagal: cek Client ID, private key, dan alamat server")
+    if a.token_method in ("legacy", "both"):
+        basic = base64.b64encode(f"{cid}:{secret}".encode()).decode()
+        SECRETS[basic] = "Basic ClientID:ClientSecret"
+        code, out = post_form(base + "/api/oauth/token", {"grant_type": "client_credentials"},
+                              {"Authorization": f"Basic {basic}"})
+        print(f"\n1) Access token lama  (/api/oauth/token, Basic ClientID:ClientSecret)")
+        print(f"   HTTP {code}  {out.get('error') or out.get('responseCode') or ''} "
+              f"{out.get('error_description') or out.get('responseMessage') or ''}")
+        if out.get("access_token"):
+            SECRETS[out["access_token"]] = "access token lama"
+            tokens.append(("lama", out["access_token"]))
+            print("   token OK")
+        else:
+            print("   token gagal")
+    if not tokens:
+        sys.exit("\nTidak ada access token: Generate QR tidak dicoba")
 
     # 2. generate QR (Rp1.000, valid 10 minutes), once per X-PARTNER-ID / CHANNEL-ID to try
     partners = [p.strip() for p in str(a.partner).split(",") if p.strip()] or [""]
@@ -149,41 +183,43 @@ def main():
     channels = [c.strip() for c in str(a.channel).split(",") if c.strip()]
     path = s["BCA_PATH_GENERATE"]
     found = None
-    for channel in channels:
-        for partner in partners:
-            ts = now()
-            until = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
-                     + datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S+07:00")
-            body = {"partnerReferenceNo": datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-                    + f"{random.randint(0, 10**8 - 1):08d}",
-                    "amount": {"value": "1000.00", "currency": "IDR"},
-                    "merchantId": a.merchant, "terminalId": a.terminal,
-                    "validityPeriod": until, "additionalInfo": {"qrOption": "C"}}
-            minified = json.dumps(body, separators=(",", ":"))
-            digest = hashlib.sha256(minified.encode()).hexdigest().lower()
-            hsig = base64.b64encode(hmac.new(secret.encode(), f"POST:{path}:{token}:{digest}:{ts}".encode(),
-                                             hashlib.sha512).digest()).decode()
-            ext = f"{int(time.time() * 1000):013d}{random.randint(0, 10 ** 19 - 1):019d}"
-            code, out = post(base + path, body, {
-                "Authorization": f"Bearer {token}", "X-TIMESTAMP": ts, "X-SIGNATURE": hsig,
-                "X-PARTNER-ID": partner, "X-EXTERNAL-ID": ext, "CHANNEL-ID": channel})
-            shown = "Client ID" if partner == cid else (partner or "(kosong)")
-            msg = str(out.get("responseMessage", ""))
-            print(f"\n2) Generate QR  CHANNEL-ID {channel}  X-PARTNER-ID {shown}")
-            print(f"   HTTP {code}  {out.get('responseCode')} {msg}")
-            if out.get("_raw"):
-                print("   " + out["_raw"].strip().replace("\n", "\n   ")[:600])
-            if out.get("qrContent"):
-                print("   BERHASIL: QR dibuat.")
-                found = (channel, shown)
-            elif "Unknown client" in msg:
-                print("   pasangan CHANNEL-ID + X-PARTNER-ID ini tidak dikenal BCA untuk Client ID ini")
-            elif str(out.get("responseCode", "")).startswith("404"):
-                print("   pasangan ini DITERIMA; merchantId / terminalId tidak dikenal di server ini")
-                found = found or (channel, shown)
-            time.sleep(1)
+    for token_label, token in tokens:
+        for channel in channels:
+            for partner in partners:
+                ts = now()
+                until = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
+                         + datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S+07:00")
+                body = {"partnerReferenceNo": datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+                        + f"{random.randint(0, 10**8 - 1):08d}",
+                        "amount": {"value": "1000.00", "currency": "IDR"},
+                        "merchantId": a.merchant, "terminalId": a.terminal,
+                        "validityPeriod": until, "additionalInfo": {"qrOption": "C"}}
+                minified = json.dumps(body, separators=(",", ":"))
+                digest = hashlib.sha256(minified.encode()).hexdigest().lower()
+                hsig = base64.b64encode(hmac.new(secret.encode(), f"POST:{path}:{token}:{digest}:{ts}".encode(),
+                                                 hashlib.sha512).digest()).decode()
+                ext = f"{int(time.time() * 1000):013d}{random.randint(0, 10 ** 19 - 1):019d}"
+                code, out = post(base + path, body, {
+                    "Authorization": f"Bearer {token}", "X-TIMESTAMP": ts, "X-SIGNATURE": hsig,
+                    "X-PARTNER-ID": partner, "X-EXTERNAL-ID": ext, "CHANNEL-ID": channel})
+                shown = "Client ID" if partner == cid else (partner or "(kosong)")
+                msg = str(out.get("responseMessage", ""))
+                print(f"\n2) Generate QR  token {token_label}  CHANNEL-ID {channel}  X-PARTNER-ID {shown}")
+                print(f"   HTTP {code}  {out.get('responseCode')} {msg}")
+                if out.get("_raw"):
+                    print("   " + out["_raw"].strip().replace("\n", "\n   ")[:600])
+                if out.get("qrContent"):
+                    print("   BERHASIL: QR dibuat.")
+                    found = (channel, shown, token_label)
+                elif "Unknown client" in msg:
+                    print("   pasangan CHANNEL-ID + X-PARTNER-ID ini tidak dikenal BCA untuk Client ID ini")
+                elif str(out.get("responseCode", "")).startswith("404"):
+                    print("   pasangan ini DITERIMA; merchantId / terminalId tidak dikenal di server ini")
+                    found = found or (channel, shown, token_label)
+                time.sleep(1)
     if found:
-        print(f"\nPakai: BCA_CHANNEL_ID = \"{found[0]}\" dan BCA_PARTNER_ID = "
+        print(f"\nLolos dengan token {found[2]}.")
+        print(f"Pakai: BCA_CHANNEL_ID = \"{found[0]}\" dan BCA_PARTNER_ID = "
               f"{'BCA_CLIENT_ID (nilai Client ID)' if found[1] == 'Client ID' else repr(found[1])} di NeoPhoto.py")
     else:
         print("\nBelum ada yang lolos. Tanyakan ke BCA: X-PARTNER-ID dan CHANNEL-ID untuk QRIS MPM "
