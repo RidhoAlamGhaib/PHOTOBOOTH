@@ -386,9 +386,10 @@ _FALLBACK_DEFAULTS = {
     #   "coupon" = type the code bought on the website (order_items.code); the order's
     #              printType picks the layout (layout "print_type", else its "id"),
     #              printCount = sheets printed; nothing else to pay, nothing sent back.
-    # qris_provider: "midtrans", "bca", or "bca+midtrans" (each payment goes to Midtrans
-    # with a chance of midtrans_share_percent, else BCA; recorded the same either way).
-    # Keys are set in NeoPhoto.py, not here.
+    # qris_provider: "midtrans" or "bca". When BOTH have their keys in NeoPhoto.py they
+    # are used together automatically (each payment goes to Midtrans with a chance of
+    # midtrans_share_percent, else BCA; recorded the same either way); with only one
+    # keyed provider that one is used. Keys are set in NeoPhoto.py, not here.
     # coupon_start_minutes: after the code is accepted, time to press MULAI FOTO;
     # the code is used up only when MULAI is pressed (timeout/cancel keeps it unused).
     "payment": {
@@ -607,9 +608,7 @@ SETTINGS_SPEC = [
     ]),
     ("Pembayaran", [
         ("payment.mode", "Cara mulai sesi", "choice", [("qris", "Bayar QRIS"), ("coupon", "Kode kupon")]),
-        ("payment.qris_provider", "Penyedia QRIS", "choice",
-         [("midtrans", "Midtrans"), ("bca", "BCA"), ("bca+midtrans", "BCA + Midtrans (acak)")]),
-        ("payment.midtrans_share_percent", "Porsi Midtrans (%) saat BCA + Midtrans", "int", None),
+        ("payment.qris_provider", "Penyedia QRIS", "choice", [("midtrans", "Midtrans"), ("bca", "BCA")]),
         ("payment.bca_terminal_id", "Terminal ID BCA mesin ini (kosong = bawaan)", "text", None),
         ("payment.coupon_start_minutes", "Waktu tekan MULAI (menit)", "int", None),
         ("pricing.price", "Harga paket (Rp)", "int", None),
@@ -1068,7 +1067,7 @@ def coupon_mode():
 
 
 class SplitQrisClient:
-    """BCA and Midtrans together (payment "qris_provider": "bca+midtrans"): each payment
+    """BCA and Midtrans together (on by itself when both have keys): each payment
     goes to Midtrans with a chance of "midtrans_share_percent" (default 5), otherwise to
     BCA. When the chosen one cannot make a QR the other is tried, so the customer can
     still pay. Every payment is recorded exactly like with one provider, plus which
@@ -1076,8 +1075,9 @@ class SplitQrisClient:
     PAID = QrisClient.PAID
     FAILED = QrisClient.FAILED
 
-    def __init__(self, share_percent=5):
-        self.bca, self.midtrans = BcaQrisClient(), QrisClient()
+    def __init__(self, share_percent=5, bca=None, midtrans=None):
+        self.bca = bca or BcaQrisClient()
+        self.midtrans = midtrans or QrisClient()
         try:
             self.share = max(0.0, min(100.0, float(share_percent)))
         except (TypeError, ValueError):
@@ -1146,12 +1146,18 @@ class SplitQrisClient:
 
 
 def make_qris_client():
+    """Both BCA and Midtrans have keys: both on together (SplitQrisClient). Only one
+    has keys: that one. Neither: demo QR of the provider chosen in Settings."""
+    bca, midtrans = BcaQrisClient(), QrisClient()
+    if not bca.mock and not midtrans.mock:
+        return SplitQrisClient(_payment_cfg().get("midtrans_share_percent", 5),
+                               bca=bca, midtrans=midtrans)
+    if not bca.mock:
+        return bca
+    if not midtrans.mock:
+        return midtrans
     provider = str(_payment_cfg().get("qris_provider", "midtrans")).strip().lower()
-    if provider in ("bca+midtrans", "split"):
-        return SplitQrisClient(_payment_cfg().get("midtrans_share_percent", 5))
-    if provider == "bca":
-        return BcaQrisClient()
-    return QrisClient()
+    return bca if provider == "bca" else midtrans
 
 
 def coupon_result_from(status, data, err, path="/booth/coupon"):
