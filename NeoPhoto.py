@@ -386,12 +386,15 @@ _FALLBACK_DEFAULTS = {
     #   "coupon" = type the code bought on the website (order_items.code); the order's
     #              printType picks the layout (layout "print_type", else its "id"),
     #              printCount = sheets printed; nothing else to pay, nothing sent back.
-    # qris_provider: "midtrans" or "bca" (keys are set in NeoPhoto.py, not here).
+    # qris_provider: "midtrans", "bca", or "bca+midtrans" (each payment goes to Midtrans
+    # with a chance of midtrans_share_percent, else BCA; recorded the same either way).
+    # Keys are set in NeoPhoto.py, not here.
     # coupon_start_minutes: after the code is accepted, time to press MULAI FOTO;
     # the code is used up only when MULAI is pressed (timeout/cancel keeps it unused).
     "payment": {
         "mode": "qris",
         "qris_provider": "midtrans",
+        "midtrans_share_percent": 5,
         "coupon_start_minutes": 5,
         # BCA QRIS: this machine's Terminal ID when each booth has its own
         # (empty = BCA_TERMINAL_ID in NeoPhoto.py).
@@ -595,7 +598,9 @@ SETTINGS_SPEC = [
     ]),
     ("Pembayaran", [
         ("payment.mode", "Cara mulai sesi", "choice", [("qris", "Bayar QRIS"), ("coupon", "Kode kupon")]),
-        ("payment.qris_provider", "Penyedia QRIS", "choice", [("midtrans", "Midtrans"), ("bca", "BCA")]),
+        ("payment.qris_provider", "Penyedia QRIS", "choice",
+         [("midtrans", "Midtrans"), ("bca", "BCA"), ("bca+midtrans", "BCA + Midtrans (acak)")]),
+        ("payment.midtrans_share_percent", "Porsi Midtrans (%) saat BCA + Midtrans", "int", None),
         ("payment.bca_terminal_id", "Terminal ID BCA mesin ini (kosong = bawaan)", "text", None),
         ("payment.coupon_start_minutes", "Waktu tekan MULAI (menit)", "int", None),
         ("pricing.price", "Harga paket (Rp)", "int", None),
@@ -726,6 +731,7 @@ class QrisClient:
       Auth: HTTP Basic, username = server key, empty password."""
     PAID = {"settlement", "capture"}
     FAILED = {"expire", "cancel", "deny", "failure"}
+    PROVIDER = "midtrans"
 
     def __init__(self):
         self.server_key = (MIDTRANS_SERVER_KEY or "").strip()
@@ -849,6 +855,7 @@ class BcaQrisClient:
     Statuses are mapped onto Midtrans' names so the payment screen stays the same."""
     PAID = QrisClient.PAID
     FAILED = QrisClient.FAILED
+    PROVIDER = "bca"
     STATUS = {"00": "settlement", "04": "refund", "05": "cancel", "06": "failure"}
     GRACE_S = 45     # after the countdown: keep checking until the QR itself has expired
     # BCA latestTransactionStatus: 00 paid, 03 pending (unpaid), 04 refunded, 06 failed / QR expired
@@ -1048,8 +1055,89 @@ def coupon_mode():
     return str(_payment_cfg().get("mode", "qris")).strip().lower() in ("coupon", "kupon", "code")
 
 
+class SplitQrisClient:
+    """BCA and Midtrans together (payment "qris_provider": "bca+midtrans"): each payment
+    goes to Midtrans with a chance of "midtrans_share_percent" (default 5), otherwise to
+    BCA. When the chosen one cannot make a QR the other is tried, so the customer can
+    still pay. Every payment is recorded exactly like with one provider, plus which
+    provider took it (payment info "provider", session record "payment_provider")."""
+    PAID = QrisClient.PAID
+    FAILED = QrisClient.FAILED
+
+    def __init__(self, share_percent=5):
+        self.bca, self.midtrans = BcaQrisClient(), QrisClient()
+        try:
+            self.share = max(0.0, min(100.0, float(share_percent)))
+        except (TypeError, ValueError):
+            self.share = 5.0
+        self._by_order = {}
+        self._current = None
+        live = [c.PROVIDER for c in (self.bca, self.midtrans) if not c.mock]
+        LOG.info(f"[QRIS] BCA + Midtrans: Midtrans {self.share:g}% of payments; "
+                 f"live: {', '.join(live) or 'none (demo QR)'}")
+
+    @property
+    def mock(self):
+        return self.bca.mock and self.midtrans.mock
+
+    @property
+    def production(self):
+        return (self._current or self.bca).production
+
+    @property
+    def GRACE_S(self):
+        return int(getattr(self._current or self.bca, "GRACE_S", 6))
+
+    def _order(self):
+        """Clients to try, first choice first. Only live ones (no demo QR next to a real
+        one); with a single live provider every payment goes there."""
+        live = [c for c in (self.bca, self.midtrans) if not c.mock]
+        if not live:
+            return [self.bca]
+        if len(live) == 1:
+            return live
+        first = self.midtrans if random.random() * 100 < self.share else self.bca
+        return [first, self.bca if first is self.midtrans else self.midtrans]
+
+    def _client(self, order_id):
+        return self._by_order.get(order_id) or self._current or self.bca
+
+    def provider_for(self, order_id):
+        return self._client(order_id).PROVIDER
+
+    def charge(self, order_id, amount):
+        last = None
+        for client in self._order():
+            try:
+                res = client.charge(order_id, amount)
+            except Exception as e:
+                last = e
+                LOG.warning(f"[QRIS] {client.PROVIDER} could not make the QR for {order_id} ({e}), "
+                            f"trying the other provider")
+                continue
+            self._by_order[order_id] = self._current = client
+            LOG.info(f"[QRIS] {order_id} via {client.PROVIDER}")
+            return res
+        raise last or QrisError("tidak ada penyedia QRIS yang bisa dipakai")
+
+    def status(self, order_id):
+        return self._client(order_id).status(order_id)
+
+    def detail(self, order_id):
+        return self._client(order_id).detail(order_id)
+
+    def cancel(self, order_id):
+        return self._client(order_id).cancel(order_id)
+
+    def mark_mock_paid(self, order_id):
+        return self._client(order_id).mark_mock_paid(order_id)
+
+
 def make_qris_client():
-    if str(_payment_cfg().get("qris_provider", "midtrans")).strip().lower() == "bca":
+    provider = str(_payment_cfg().get("qris_provider", "midtrans")).strip().lower()
+    if provider in ("bca+midtrans", "split"):
+        return SplitQrisClient(_payment_cfg().get("midtrans_share_percent", 5))
+    if provider == "bca":
         return BcaQrisClient()
     return QrisClient()
 
@@ -6071,6 +6159,9 @@ class MainWindow(QMainWindow):
             "amount_extras":  amounts["extras"],
             "amount_total":   sum(amounts.values()),
             "payment_mode":   mode,
+            "payment_provider": ",".join(dict.fromkeys(
+                str((pkg.get(k) or {}).get("provider") or "") for k in ("package", "bonus", "extras")
+                if (pkg.get(k) or {}).get("provider"))),
             "promo_id":       int(promo.get("id") or 0),
             "promo_code":     str(promo.get("code") or ""),
             "amount_discount": promo_discount(promo, _qris_price(lay)) if promo else 0,
@@ -6182,6 +6273,7 @@ class MainWindow(QMainWindow):
             self._pay_tick.stop()
             d = self.qris.detail(self._pay_order)
             info = {"order_id": self._pay_order, "amount": self._pay_amount,
+                    "provider": self._qris_provider(self._pay_order),
                     # Midtrans' own references: approval_code (when the issuer sends one)
                     # and transaction_id (always), for orders.apprcode.
                     "approval_code": str(d.get("approval_code") or ""),
@@ -6196,7 +6288,7 @@ class MainWindow(QMainWindow):
                 self._bonus_payment_info = dict(info, detail=self.pay_sub.text())
             else:
                 self._payment_info = info
-            LOG.info(f"[QRIS] PAID {self._pay_order} Rp{self._pay_amount}"
+            LOG.info(f"[QRIS] PAID {self._pay_order} Rp{self._pay_amount} via {info['provider']}"
                      + (" (mock)" if self.qris.mock else ""))
             self.pay_status.setText("Pembayaran diterima. Terima kasih!")
             self.pay_timer_lbl.setText("")
@@ -6207,6 +6299,11 @@ class MainWindow(QMainWindow):
         elif st in QrisClient.FAILED:
             self._pay_tick.stop()
             self._payment_failed(token, "Pembayaran dibatalkan atau kedaluwarsa")
+
+    def _qris_provider(self, order_id):
+        """Which QRIS provider took this order ("bca" / "midtrans")."""
+        f = getattr(self.qris, "provider_for", None)
+        return f(order_id) if f else getattr(self.qris, "PROVIDER", "")
 
     def _payment_failed(self, token, msg):
         if token != self._pay_token:

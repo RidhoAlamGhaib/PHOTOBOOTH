@@ -130,7 +130,8 @@
     "mode": "qris",
     "qris_provider": "midtrans",
     "coupon_start_minutes": 5,
-    "bca_terminal_id": ""
+    "bca_terminal_id": "",
+    "midtrans_share_percent": 5
   },
   "booth_name": "NEO-01",
   "outlet": "",
