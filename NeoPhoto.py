@@ -868,7 +868,10 @@ class BcaQrisClient:
     FAILED = QrisClient.FAILED
     PROVIDER = "bca"
     STATUS = {"00": "settlement", "04": "refund", "05": "cancel", "06": "failure"}
-    GRACE_S = 45     # after the countdown: keep checking until the QR itself has expired
+    GRACE_S = 75     # after the countdown: keep checking until the QR itself has expired
+    # BCA accepts validityPeriod 5..120 min after it receives the request (else 4004701
+    # "Invalid Field Format (validityPeriod)"); 6 min leaves room for a slow clock.
+    MIN_VALIDITY_S = 360
     # BCA latestTransactionStatus: 00 paid, 03 pending (unpaid), 04 refunded, 06 failed / QR expired
 
     def __init__(self):
@@ -894,10 +897,32 @@ class BcaQrisClient:
         self._lock = threading.Lock()
         self._ext = 0
 
-    @staticmethod
-    def _timestamp():
-        return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7))) \
-            .strftime("%Y-%m-%dT%H:%M:%S+07:00")
+    _skew = 0.0      # BCA's clock minus this PC's clock (seconds), from the Date header
+
+    @classmethod
+    def _now(cls):
+        """Now in WIB by BCA's clock: a booth PC running a minute slow would otherwise
+        send times BCA reads as already old (timestamp / validityPeriod refused)."""
+        return (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
+                + datetime.timedelta(seconds=cls._skew))
+
+    @classmethod
+    def _timestamp(cls):
+        return cls._now().strftime("%Y-%m-%dT%H:%M:%S+07:00")
+
+    @classmethod
+    def _learn_clock(cls, headers):
+        """Remember how far this PC's clock is from BCA's (HTTP Date header)."""
+        try:
+            from email.utils import parsedate_to_datetime
+            server = parsedate_to_datetime(headers.get("Date"))
+            skew = (server - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        except Exception:
+            return
+        if abs(skew) > 3 and abs(skew - cls._skew) > 3:
+            LOG.warning(f"[QRIS-BCA] jam PC beda {skew:+.0f} detik dari server BCA; "
+                        f"waktu yang dikirim ke BCA disesuaikan (cek jam Windows)")
+        cls._skew = skew if abs(skew) > 3 else 0.0
 
     @staticmethod
     def _rsa_sign(data):
@@ -920,8 +945,10 @@ class BcaQrisClient:
             {"Content-Type": "application/json", "Accept": "application/json"}, **headers))
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
+                self._learn_clock(r.headers)
                 out = json.loads(r.read().decode() or "{}")
         except urllib.error.HTTPError as e:
+            self._learn_clock(e.headers)
             try:
                 out = json.loads(e.read().decode() or "{}")
             except Exception:
@@ -991,9 +1018,10 @@ class BcaQrisClient:
             return {"qr_string": f"MOCK-QRIS-BCA|{order_id}|{amount}|BUKAN-PEMBAYARAN-ASLI",
                     "qr_url": None}
         # validityPeriod: BCA allows created + 5 .. 120 min. The QR ends shortly after the
-        # booth's countdown; the booth keeps checking for GRACE_S after that.
-        until = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7))) \
-            + datetime.timedelta(seconds=max(300, int(PAYMENT_TIMEOUT_MINUTES) * 60) + 20)
+        # booth's countdown (at least MIN_VALIDITY_S); the booth keeps checking for GRACE_S
+        # after the countdown, so a late payment is still seen.
+        until = self._now() + datetime.timedelta(
+            seconds=max(self.MIN_VALIDITY_S, int(PAYMENT_TIMEOUT_MINUTES) * 60 + 20))
         pref = self._pref_for(order_id)
         self._prefs[order_id] = pref
         out = self._call(BCA_PATH_GENERATE, {
