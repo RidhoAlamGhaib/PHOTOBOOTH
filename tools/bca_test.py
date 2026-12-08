@@ -10,6 +10,9 @@ Uses the BCA_* values in NeoPhoto.py (keys stay there, nothing is printed).
                                      (tries 0062, the Client ID and the merchant ID as X-PARTNER-ID)
     py tools\\bca_test.py --base https://sandbox.bca.co.id --token-method both
                                      (SNAP token and the older Basic token, each used for Generate QR)
+    py tools\\bca_test.py --validity-scan
+                                     (Generate QR with several validityPeriod values / formats, to
+                                      see which one BCA accepts; also shows BCA's clock vs this PC)
 """
 
 import argparse
@@ -44,6 +47,7 @@ def bca_settings():
 
 
 LOG_LINES = []          # full exchange with BCA, written to logs/bca_test_<time>.log
+LAST_DATE = [None]      # Date header of BCA's last answer
 SECRETS = {}            # value -> label, masked wherever it would be written
 
 
@@ -95,6 +99,8 @@ def _send(url, data, headers):
     log(f"<<< HTTP {status}   ({int((time.time() - started) * 1000)} ms)")
     for k, v in rheaders:
         log(f"<<< {k}: {v}")
+        if k.lower() == "date":
+            LAST_DATE[0] = v
     text = raw.decode("utf-8", errors="replace")
     log("<<< body:")
     log(text if text.strip() else "(kosong)")
@@ -125,6 +131,8 @@ def main():
     ap.add_argument("--merchant", default=s.get("BCA_MERCHANT_ID", ""))
     ap.add_argument("--terminal", default=s.get("BCA_TERMINAL_ID", ""))
     ap.add_argument("--base", default="", help="server, e.g. https://sandbox.bca.co.id (default: NeoPhoto.py)")
+    ap.add_argument("--validity-scan", action="store_true",
+                    help="Generate QR with several validityPeriod values to see which BCA accepts")
     a = ap.parse_args()
 
     base = (a.base or s.get("BCA_BASE_URL") or (s.get("BCA_PRODUCTION_URL") if s.get("BCA_IS_PRODUCTION")
@@ -173,6 +181,12 @@ def main():
             print("   token gagal")
     if not tokens:
         sys.exit("\nTidak ada access token: Generate QR tidak dicoba")
+
+    if a.validity_scan:
+        validity_scan(a, base, path=s["BCA_PATH_GENERATE"], secret=secret, token=tokens[0][1],
+                      channel=str(a.channel).split(",")[0].strip(),
+                      partner=str(a.partner).split(",")[0].strip())
+        return
 
     # 2. generate QR (Rp1.000, valid 10 minutes), once per X-PARTNER-ID / CHANNEL-ID to try
     partners = [p.strip() for p in str(a.partner).split(",") if p.strip()] or [""]
@@ -224,6 +238,62 @@ def main():
     else:
         print("\nBelum ada yang lolos. Tanyakan ke BCA: X-PARTNER-ID dan CHANNEL-ID untuk QRIS MPM "
               "aplikasi ini, dan pastikan produk QRIS MPM sudah aktif untuk aplikasinya.")
+
+def validity_scan(a, base, path, secret, token, channel, partner):
+    """One Generate QR per validityPeriod variant; prints which ones BCA accepts."""
+    from email.utils import parsedate_to_datetime
+    wib = datetime.timezone(datetime.timedelta(hours=7))
+    skew = 0.0
+    if LAST_DATE[0]:
+        try:
+            skew = (parsedate_to_datetime(LAST_DATE[0])
+                    - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        except Exception:
+            pass
+    print(f"\nJam PC ini: {datetime.datetime.now(wib):%Y-%m-%d %H:%M:%S} WIB   "
+          f"jam server BCA (header Date): {LAST_DATE[0] or '-'}   selisih {skew:+.0f} detik")
+
+    def at(minutes, fmt="%Y-%m-%dT%H:%M:%S+07:00", tz=wib):
+        return (datetime.datetime.now(tz) + datetime.timedelta(minutes=minutes)).strftime(fmt)
+
+    utc = datetime.timezone.utc
+    variants = [
+        ("6 menit, +07:00 (aplikasi)", lambda: at(6)),
+        ("10 menit, +07:00", lambda: at(10)),
+        ("30 menit, +07:00", lambda: at(30)),
+        ("60 menit, +07:00", lambda: at(60)),
+        ("119 menit, +07:00", lambda: at(119)),
+        ("10 menit, UTC ...Z", lambda: at(10, "%Y-%m-%dT%H:%M:%SZ", utc)),
+        ("10 menit, UTC +00:00", lambda: at(10, "%Y-%m-%dT%H:%M:%S+00:00", utc)),
+        ("10 menit, milidetik", lambda: at(10, "%Y-%m-%dT%H:%M:%S.000+07:00")),
+        ("10 menit, tanpa zona", lambda: at(10, "%Y-%m-%dT%H:%M:%S")),
+        ("tanpa validityPeriod", None),
+    ]
+    ok = []
+    for label, make in variants:
+        ts = datetime.datetime.now(wib).strftime("%Y-%m-%dT%H:%M:%S+07:00")
+        body = {"partnerReferenceNo": datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+                + f"{random.randint(0, 10**8 - 1):08d}",
+                "amount": {"value": "1000.00", "currency": "IDR"},
+                "merchantId": a.merchant, "terminalId": a.terminal}
+        if make:
+            body["validityPeriod"] = make()
+        body["additionalInfo"] = {"qrOption": "C"}
+        minified = json.dumps(body, separators=(",", ":"))
+        digest = hashlib.sha256(minified.encode()).hexdigest().lower()
+        hsig = base64.b64encode(hmac.new(secret.encode(), f"POST:{path}:{token}:{digest}:{ts}".encode(),
+                                         hashlib.sha512).digest()).decode()
+        ext = f"{int(time.time() * 1000):013d}{random.randint(0, 10 ** 19 - 1):019d}"
+        code, out = post(base + path, body, {
+            "Authorization": f"Bearer {token}", "X-TIMESTAMP": ts, "X-SIGNATURE": hsig,
+            "X-PARTNER-ID": partner, "X-EXTERNAL-ID": ext, "CHANNEL-ID": channel})
+        good = bool(out.get("qrContent"))
+        ok += [label] if good else []
+        print(f"   {'DITERIMA' if good else 'ditolak '}  {label:<28} {body.get('validityPeriod', '-'):<30} "
+              f"HTTP {code} {out.get('responseCode')} {out.get('responseMessage', '')}")
+        time.sleep(1)
+    print("\nDiterima: " + (", ".join(ok) if ok else "tidak ada (kirim log ini)"))
+
 
 if __name__ == "__main__":
     try:
