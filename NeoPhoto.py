@@ -1024,14 +1024,23 @@ class BcaQrisClient:
             seconds=max(self.MIN_VALIDITY_S, int(PAYMENT_TIMEOUT_MINUTES) * 60 + 20))
         pref = self._pref_for(order_id)
         self._prefs[order_id] = pref
-        out = self._call(BCA_PATH_GENERATE, {
-            "partnerReferenceNo": pref,
-            "amount": {"value": f"{amount}.00", "currency": "IDR"},
-            "merchantId": self.merchant_id,
-            "terminalId": self.terminal_id,
-            "validityPeriod": until.strftime("%Y-%m-%dT%H:%M:%S+07:00"),
-            "additionalInfo": {"qrOption": "C"},     # QR content (default is an image only)
-        })
+        validity = until.strftime("%Y-%m-%dT%H:%M:%S+07:00")
+        try:
+            out = self._call(BCA_PATH_GENERATE, {
+                "partnerReferenceNo": pref,
+                "amount": {"value": f"{amount}.00", "currency": "IDR"},
+                "merchantId": self.merchant_id,
+                "terminalId": self.terminal_id,
+                "validityPeriod": validity,
+                "additionalInfo": {"qrOption": "C"},     # QR content (default is an image only)
+            })
+        except QrisError as e:
+            if "validityPeriod" in str(e):
+                pc = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
+                LOG.error(f"[QRIS-BCA] validityPeriod ditolak: dikirim {validity}; jam PC "
+                          f"{pc:%Y-%m-%d %H:%M:%S} WIB; selisih jam BCA {self._skew:+.0f} detik; "
+                          f"versi {APP_VERSION}. Jalankan: py tools\\bca_test.py --validity-scan")
+            raise
         if not out.get("qrContent"):
             raise QrisError("respon BCA tanpa QR")
         self._refs[order_id] = out.get("referenceNo") or ""
@@ -11992,6 +12001,7 @@ if __name__ == "__main__":
     except Exception as e:
         LOG.warning(f"[WEB] PyQtWebEngine not available: {e}")
     _wait_for_old_app()
+    LOG.info(f"[APP] NeoPhoto versi {APP_VERSION} start")
     app = QApplication(sys.argv)
     _setup_fonts(app)
     _install_restyle()
