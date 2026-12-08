@@ -918,17 +918,22 @@ class BcaQrisClient:
 
     @classmethod
     def _learn_clock(cls, headers):
-        """Remember how far this PC's clock is from BCA's (HTTP Date header)."""
+        """Remember how far this PC's clock is from BCA's, from the access-token answer
+        only: that gateway checks X-TIMESTAMP and keeps good time. (The UAT QR service
+        behind it was seen running 4 minutes slow; following it would get the next token
+        refused.) Only a real error (over a minute) is corrected; it means the Windows
+        clock is wrong."""
         try:
             from email.utils import parsedate_to_datetime
             server = parsedate_to_datetime(headers.get("Date"))
             skew = (server - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
         except Exception:
             return
-        if abs(skew) > 3 and abs(skew - cls._skew) > 3:
-            LOG.warning(f"[QRIS-BCA] jam PC beda {skew:+.0f} detik dari server BCA; "
-                        f"waktu yang dikirim ke BCA disesuaikan (cek jam Windows)")
-        cls._skew = skew if abs(skew) > 3 else 0.0
+        skew = skew if abs(skew) > 60 else 0.0
+        if skew and abs(skew - cls._skew) > 5:
+            LOG.warning(f"[QRIS-BCA] jam PC beda {skew:+.0f} detik dari server BCA; waktu yang "
+                        f"dikirim ke BCA disesuaikan. Sinkronkan jam Windows (Sync now).")
+        cls._skew = skew
 
     @staticmethod
     def _rsa_sign(data):
@@ -951,10 +956,12 @@ class BcaQrisClient:
             {"Content-Type": "application/json", "Accept": "application/json"}, **headers))
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                self._learn_clock(r.headers)
+                if path == BCA_PATH_TOKEN:
+                    self._learn_clock(r.headers)
                 out = json.loads(r.read().decode() or "{}")
         except urllib.error.HTTPError as e:
-            self._learn_clock(e.headers)
+            if path == BCA_PATH_TOKEN:
+                self._learn_clock(e.headers)
             try:
                 out = json.loads(e.read().decode() or "{}")
             except Exception:
@@ -1048,7 +1055,7 @@ class BcaQrisClient:
             if "validityPeriod" in str(e):
                 pc = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
                 LOG.error(f"[QRIS-BCA] validityPeriod ditolak: dikirim {validity or '(tidak dikirim)'}; jam PC "
-                          f"{pc:%Y-%m-%d %H:%M:%S} WIB; selisih jam BCA {self._skew:+.0f} detik; "
+                          f"{pc:%Y-%m-%d %H:%M:%S} WIB; koreksi jam {self._skew:+.0f} detik; "
                           f"versi {APP_VERSION}. Jalankan: py tools\\bca_test.py --validity-scan")
             raise
         if not out.get("qrContent"):
