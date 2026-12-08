@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.13"
+APP_VERSION = "2026.12.14"
 
 
 # --- CONFIG ---
@@ -12058,7 +12058,8 @@ if __name__ == "__main__":
     except Exception as e:
         LOG.warning(f"[WEB] PyQtWebEngine not available: {e}")
     _wait_for_old_app()
-    LOG.info(f"[APP] NeoPhoto versi {APP_VERSION} start")
+    LOG.info(f"[APP] NeoPhoto versi {APP_VERSION} start (QRIS BCA: validityPeriod "
+             f"{'dikirim' if BcaQrisClient.SEND_VALIDITY else 'tidak dikirim'})")
     app = QApplication(sys.argv)
     _setup_fonts(app)
     _install_restyle()
