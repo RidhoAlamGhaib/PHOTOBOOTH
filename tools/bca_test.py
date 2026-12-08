@@ -6,7 +6,7 @@ Uses the BCA_* values in NeoPhoto.py (keys stay there, nothing is printed).
     py tools\\bca_test.py --partner 0001        (try another X-PARTNER-ID)
     py tools\\bca_test.py --partner 0001 --channel 95251
     py tools\\bca_test.py --base https://sandbox.bca.co.id      (another BCA server)
-    py tools\\bca_test.py --base https://sandbox.bca.co.id --partner 0062 --try-common
+    py tools\\bca_test.py --base https://devapi.klikbca.com --partner 0062 --try-common
                                      (tries 0062, the Client ID and the merchant ID as X-PARTNER-ID)
     py tools\\bca_test.py --base https://sandbox.bca.co.id --token-method both
                                      (SNAP token and the older Basic token, each used for Generate QR)
@@ -116,6 +116,16 @@ def write_log():
     out.write_text(_mask("\n".join(LOG_LINES)) + "\n", encoding="utf-8")
     return out
 
+def fmt_validity(mode):
+    """validityPeriod 10 minutes from now, in the requested format."""
+    t = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7))) + datetime.timedelta(minutes=10)
+    if mode == "plain":
+        return t.strftime("%Y-%m-%dT%H:%M:%S")
+    if mode == "utc":
+        return t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return t.strftime("%Y-%m-%dT%H:%M:%S+07:00")   # "offset"
+
+
 def main():
     s = bca_settings()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -130,6 +140,8 @@ def main():
                     help="also try X-PARTNER-ID = Client ID and = merchantId")
     ap.add_argument("--merchant", default=s.get("BCA_MERCHANT_ID", ""))
     ap.add_argument("--terminal", default=s.get("BCA_TERMINAL_ID", ""))
+    ap.add_argument("--validity", choices=("none", "plain", "utc", "offset"), default="none",
+                    help="format validityPeriod: none (tidak dikirim, seperti aplikasi), plain, utc, offset")
     ap.add_argument("--base", default="", help="server, e.g. https://sandbox.bca.co.id (default: NeoPhoto.py)")
     ap.add_argument("--validity-scan", action="store_true",
                     help="Generate QR with several validityPeriod values to see which BCA accepts")
@@ -143,6 +155,7 @@ def main():
         sys.exit("BCA_CLIENT_ID / BCA_CLIENT_SECRET / BCA_PRIVATE_KEY_PEM di NeoPhoto.py masih kosong")
     print(f"server   {base}")
     print(f"channel  {a.channel}   partner {a.partner or '(KOSONG)'}   merchant {a.merchant}   terminal {a.terminal}")
+    print(f"validityPeriod  {a.validity}")
 
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding
@@ -201,13 +214,13 @@ def main():
         for channel in channels:
             for partner in partners:
                 ts = now()
-                until = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
-                         + datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S+07:00")
                 body = {"partnerReferenceNo": datetime.datetime.now().strftime("%Y%m%d%H%M%S")
                         + f"{random.randint(0, 10**8 - 1):08d}",
                         "amount": {"value": "1000.00", "currency": "IDR"},
                         "merchantId": a.merchant, "terminalId": a.terminal,
-                        "validityPeriod": until, "additionalInfo": {"qrOption": "C"}}
+                        "additionalInfo": {"qrOption": "C"}}
+                if a.validity != "none":
+                    body["validityPeriod"] = fmt_validity(a.validity)
                 minified = json.dumps(body, separators=(",", ":"))
                 digest = hashlib.sha256(minified.encode()).hexdigest().lower()
                 hsig = base64.b64encode(hmac.new(secret.encode(), f"POST:{path}:{token}:{digest}:{ts}".encode(),

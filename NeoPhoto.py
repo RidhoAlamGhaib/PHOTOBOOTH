@@ -869,11 +869,14 @@ class BcaQrisClient:
     PROVIDER = "bca"
     STATUS = {"00": "settlement", "04": "refund", "05": "cancel", "06": "failure"}
     GRACE_S = 75     # after the countdown: keep checking on the payment screen this long
-    # BCA refused 6 minutes (4004701 "Invalid Field Format (validityPeriod)") where
-    # tools/bca_test.py's 10 minutes is accepted. A BCA QR can't be cancelled, so after
-    # the booth gives up it keeps checking in the background until the QR expires
-    # (MainWindow._watch_late_payment) and logs a payment that comes in late.
-    MIN_VALIDITY_S = 600
+    # validityPeriod is NOT sent: BCA refuses it here (4004701 "Invalid Field Format
+    # (validityPeriod)", also at 6 / 10 minutes) and accepts the request without it, as
+    # tools/bca_test.py does. The QR then stays valid BCA's default 60 minutes. A BCA QR
+    # can't be cancelled, so after the booth gives up it keeps checking in the background
+    # until then (MainWindow._watch_late_payment) and logs a payment that comes in late.
+    SEND_VALIDITY = False
+    DEFAULT_VALIDITY_S = 3600       # BCA's validity when validityPeriod is not sent
+    MIN_VALIDITY_S = 600            # used only with SEND_VALIDITY
     # BCA latestTransactionStatus: 00 paid, 03 pending (unpaid), 04 refunded, 06 failed / QR expired
 
     def __init__(self):
@@ -1020,28 +1023,31 @@ class BcaQrisClient:
             LOG.info(f"[QRIS-BCA] MOCK charge {order_id} Rp{amount}")
             return {"qr_string": f"MOCK-QRIS-BCA|{order_id}|{amount}|BUKAN-PEMBAYARAN-ASLI",
                     "qr_url": None}
-        # validityPeriod: BCA allows created + 5 .. 120 min. The QR ends shortly after the
-        # booth's countdown (at least MIN_VALIDITY_S); the booth keeps checking for GRACE_S
-        # after the countdown, so a late payment is still seen.
-        valid_s = max(self.MIN_VALIDITY_S, int(PAYMENT_TIMEOUT_MINUTES) * 60 + 20)
-        until = self._now() + datetime.timedelta(seconds=valid_s)
+        # validityPeriod: see SEND_VALIDITY. Without it the QR lasts BCA's default.
+        if self.SEND_VALIDITY:
+            valid_s = max(self.MIN_VALIDITY_S, int(PAYMENT_TIMEOUT_MINUTES) * 60 + 20)
+            validity = (self._now() + datetime.timedelta(seconds=valid_s)) \
+                .strftime("%Y-%m-%dT%H:%M:%S+07:00")
+        else:
+            valid_s, validity = self.DEFAULT_VALIDITY_S, None
         sent_at = time.time()
         pref = self._pref_for(order_id)
         self._prefs[order_id] = pref
-        validity = until.strftime("%Y-%m-%dT%H:%M:%S+07:00")
+        body = {
+            "partnerReferenceNo": pref,
+            "amount": {"value": f"{amount}.00", "currency": "IDR"},
+            "merchantId": self.merchant_id,
+            "terminalId": self.terminal_id,
+        }
+        if validity:
+            body["validityPeriod"] = validity
+        body["additionalInfo"] = {"qrOption": "C"}       # QR content (default is an image only)
         try:
-            out = self._call(BCA_PATH_GENERATE, {
-                "partnerReferenceNo": pref,
-                "amount": {"value": f"{amount}.00", "currency": "IDR"},
-                "merchantId": self.merchant_id,
-                "terminalId": self.terminal_id,
-                "validityPeriod": validity,
-                "additionalInfo": {"qrOption": "C"},     # QR content (default is an image only)
-            })
+            out = self._call(BCA_PATH_GENERATE, body)
         except QrisError as e:
             if "validityPeriod" in str(e):
                 pc = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
-                LOG.error(f"[QRIS-BCA] validityPeriod ditolak: dikirim {validity}; jam PC "
+                LOG.error(f"[QRIS-BCA] validityPeriod ditolak: dikirim {validity or '(tidak dikirim)'}; jam PC "
                           f"{pc:%Y-%m-%d %H:%M:%S} WIB; selisih jam BCA {self._skew:+.0f} detik; "
                           f"versi {APP_VERSION}. Jalankan: py tools\\bca_test.py --validity-scan")
             raise
@@ -1083,7 +1089,7 @@ class BcaQrisClient:
                 "issuer": str(info.get("issuerName") or d.get("issuerName") or "")}
 
     def cancel(self, order_id):
-        pass                        # a BCA QR simply expires (validityPeriod)
+        pass                        # a BCA QR simply expires (watched until then)
 
     def mark_mock_paid(self, order_id):
         with self._lock:
@@ -6601,7 +6607,7 @@ class MainWindow(QMainWindow):
         def _watch():
             until = time.time() + left + 30
             while time.time() < until and not getattr(self, "_shut_down", False):
-                time.sleep(15)
+                time.sleep(30)
                 try:
                     st = qris.status(order)
                 except Exception:
