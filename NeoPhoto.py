@@ -868,10 +868,12 @@ class BcaQrisClient:
     FAILED = QrisClient.FAILED
     PROVIDER = "bca"
     STATUS = {"00": "settlement", "04": "refund", "05": "cancel", "06": "failure"}
-    GRACE_S = 75     # after the countdown: keep checking until the QR itself has expired
-    # BCA accepts validityPeriod 5..120 min after it receives the request (else 4004701
-    # "Invalid Field Format (validityPeriod)"); 6 min leaves room for a slow clock.
-    MIN_VALIDITY_S = 360
+    GRACE_S = 75     # after the countdown: keep checking on the payment screen this long
+    # BCA refused 6 minutes (4004701 "Invalid Field Format (validityPeriod)") where
+    # tools/bca_test.py's 10 minutes is accepted. A BCA QR can't be cancelled, so after
+    # the booth gives up it keeps checking in the background until the QR expires
+    # (MainWindow._watch_late_payment) and logs a payment that comes in late.
+    MIN_VALIDITY_S = 600
     # BCA latestTransactionStatus: 00 paid, 03 pending (unpaid), 04 refunded, 06 failed / QR expired
 
     def __init__(self):
@@ -891,6 +893,7 @@ class BcaQrisClient:
                  f"merchant={self.merchant_id or '-'} terminal={self.terminal_id or '-'}")
         self._token, self._token_until = None, 0.0
         self._refs = {}             # order_id -> BCA referenceNo
+        self._expires = {}          # order_id -> when its QR stops working (time.time())
         self._prefs = {}            # order_id -> partnerReferenceNo sent to BCA (digits only)
         self._details = {}
         self._mock_paid = set()
@@ -1020,8 +1023,9 @@ class BcaQrisClient:
         # validityPeriod: BCA allows created + 5 .. 120 min. The QR ends shortly after the
         # booth's countdown (at least MIN_VALIDITY_S); the booth keeps checking for GRACE_S
         # after the countdown, so a late payment is still seen.
-        until = self._now() + datetime.timedelta(
-            seconds=max(self.MIN_VALIDITY_S, int(PAYMENT_TIMEOUT_MINUTES) * 60 + 20))
+        valid_s = max(self.MIN_VALIDITY_S, int(PAYMENT_TIMEOUT_MINUTES) * 60 + 20)
+        until = self._now() + datetime.timedelta(seconds=valid_s)
+        sent_at = time.time()
         pref = self._pref_for(order_id)
         self._prefs[order_id] = pref
         validity = until.strftime("%Y-%m-%dT%H:%M:%S+07:00")
@@ -1044,6 +1048,7 @@ class BcaQrisClient:
         if not out.get("qrContent"):
             raise QrisError("respon BCA tanpa QR")
         self._refs[order_id] = out.get("referenceNo") or ""
+        self._expires[order_id] = sent_at + valid_s
         LOG.info(f"[QRIS-BCA] charge {order_id} (partnerReferenceNo {pref}) Rp{amount} "
                  f"ref={self._refs[order_id]}")
         return {"qr_string": out["qrContent"], "qr_url": None}
@@ -1083,6 +1088,12 @@ class BcaQrisClient:
     def mark_mock_paid(self, order_id):
         with self._lock:
             self._mock_paid.add(order_id)
+
+    def payable_for(self, order_id):
+        """Seconds this order's QR can still be paid (0 = expired / unknown)."""
+        if self.mock:
+            return 0
+        return max(0, int(self._expires.get(order_id, 0) - time.time()))
 
 
 def _payment_cfg():
@@ -1180,6 +1191,10 @@ class SplitQrisClient:
 
     def mark_mock_paid(self, order_id):
         return self._client(order_id).mark_mock_paid(order_id)
+
+    def payable_for(self, order_id):
+        f = getattr(self._client(order_id), "payable_for", None)
+        return f(order_id) if f else 0
 
 
 def make_qris_client():
@@ -6505,8 +6520,8 @@ class MainWindow(QMainWindow):
         self.pay_timer_lbl.setText(f"Berlaku {m:02d}:{s_:02d}")
         if self._pay_left <= 0:
             # Time is up: stop showing the QR, but keep checking a little longer, so a
-            # payment made in the last seconds is not lost (BCA's QR stays valid ~20 s
-            # past the countdown; Midtrans' is cancelled right away).
+            # payment made in the last seconds is not lost (Midtrans' QR is cancelled right
+            # away; BCA's stays valid longer and is then watched in the background).
             if self._pay_left == 0:
                 order = self._pay_order
                 threading.Thread(target=lambda: self.qris.cancel(order), daemon=True).start()
@@ -6572,9 +6587,37 @@ class MainWindow(QMainWindow):
         f = getattr(self.qris, "provider_for", None)
         return f(order_id) if f else getattr(self.qris, "PROVIDER", "")
 
+    def _watch_late_payment(self, order, amount):
+        """A BCA QR stays payable after the booth gave up (it can't be cancelled):
+        keep checking in the background until it expires, and log a late payment
+        loudly so the customer can be given a session or a refund."""
+        f = getattr(self.qris, "payable_for", None)
+        left = f(order) if (f and order) else 0
+        if left <= 0:
+            return
+        qris = self.qris
+        LOG.info(f"[QRIS] {order}: QR BCA masih bisa dibayar {left} detik lagi, dicek di belakang")
+
+        def _watch():
+            until = time.time() + left + 30
+            while time.time() < until and not getattr(self, "_shut_down", False):
+                time.sleep(15)
+                try:
+                    st = qris.status(order)
+                except Exception:
+                    continue
+                if st in qris.PAID:
+                    LOG.error(f"[QRIS] DIBAYAR SETELAH LAYAR BAYAR DITUTUP: {order} Rp{amount} "
+                              f"via BCA. Customer belum dapat sesi: cek mutasi, beri sesi / refund.")
+                    return
+                if st in qris.FAILED:
+                    return
+        threading.Thread(target=_watch, daemon=True).start()
+
     def _payment_failed(self, token, msg):
         if token != self._pay_token:
             return
+        self._watch_late_payment(self._pay_order, getattr(self, "_pay_amount", 0))
         self._pay_token += 1
         self._pay_tick.stop()
         self.pay_qr.clear()
@@ -6593,6 +6636,7 @@ class MainWindow(QMainWindow):
         self._pay_tick.stop()
         if order:
             threading.Thread(target=lambda: self.qris.cancel(order), daemon=True).start()
+            self._watch_late_payment(order, getattr(self, "_pay_amount", 0))
         LOG.info(f"[QRIS] cancelled by customer {order}")
         self._pay_on_abort()
 
