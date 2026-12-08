@@ -12059,7 +12059,7 @@ if __name__ == "__main__":
         LOG.warning(f"[WEB] PyQtWebEngine not available: {e}")
     _wait_for_old_app()
     LOG.info(f"[APP] NeoPhoto versi {APP_VERSION} start (QRIS BCA: validityPeriod "
-             f"{'dikirim' if BcaQrisClient.SEND_VALIDITY else 'tidak dikirim'})")
+             f"{'dikirim' if getattr(BcaQrisClient, 'SEND_VALIDITY', True) else 'tidak dikirim'})")
     app = QApplication(sys.argv)
     _setup_fonts(app)
     _install_restyle()
