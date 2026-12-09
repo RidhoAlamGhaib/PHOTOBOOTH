@@ -172,11 +172,16 @@ def sync_frames(folder_id, api_key, frames_root):
         manifest = json.loads(man_path.read_text(encoding="utf-8"))
     except Exception:
         manifest = {}
-    res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "errors": [], "stopped": ""}
+    res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "errors": [], "stopped": "",
+           "listed": 0, "loose_png": 0}
     seen = set()
     refused_in_row = 0
     try:
-        for sub in _list(folder_id, api_key):
+        top = _list(folder_id, api_key)
+        res["listed"] = len(top)
+        res["loose_png"] = sum(1 for f in top if f.get("mimeType") != FOLDER_MIME
+                               and (f.get("name") or "").lower().endswith(".png"))
+        for sub in top:
             if sub.get("mimeType") != FOLDER_MIME:
                 continue
             name = (sub.get("name") or "").strip()

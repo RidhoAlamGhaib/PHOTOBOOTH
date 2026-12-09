@@ -11255,6 +11255,18 @@ class MainWindow(QMainWindow):
                     lines.append(line)
                     if r.get("stopped"):
                         lines.append(f"  \u2022 Berhenti: {r['stopped']}")
+                    elif not r["folders"]:
+                        # Google answers an empty list (no error) for a folder that isn't public.
+                        if r.get("loose_png"):
+                            hint = (f"{r['loose_png']} PNG ada langsung di folder utama: pindahkan ke "
+                                    f"sub-folder per paket (mis. 101/nama.png)")
+                        elif r.get("listed"):
+                            hint = "folder ini tidak punya sub-folder frame (mis. 101/nama.png)"
+                        else:
+                            hint = ("folder kosong menurut Google: cek ID folder di Setting, dan folder "
+                                    "harus dibagikan 'Siapa saja yang memiliki link'")
+                        lines.append(f"  \u2022 Tidak ada folder frame: {hint}")
+                        LOG.warning(f"[FRAMES] no frame folders in {fid}: {hint}")
                     for err in r["errors"][:3]:
                         lines.append(f"  \u2022 {err}")
                     if len(r["errors"]) > 3:
