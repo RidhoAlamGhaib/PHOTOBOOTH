@@ -128,7 +128,7 @@
   },
   "payment": {
     "mode": "qris",
-    "qris_provider": "midtrans",
+    "qris_provider": "bca",
     "coupon_start_minutes": 5,
     "bca_terminal_id": "",
     "midtrans_share_percent": 5
@@ -140,7 +140,7 @@
     "super_password": ""
   },
   "customer_form": {
-    "enabled": true,
+    "enabled": false,
     "required": [
       "name",
       "phone"
