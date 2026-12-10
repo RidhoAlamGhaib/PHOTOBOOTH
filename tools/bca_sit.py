@@ -4,6 +4,10 @@ the expected response code, and writes the request / response / result into a co
 of BCA's Excel file. Keys come from NeoPhoto.py (BCA_*), nothing secret is printed:
 tokens and signatures are shortened in the log and the Excel.
 
+    py tools\\bca_sit.py semua --xlsx Skenario.xlsx
+        Everything below in one go: Generate, then waits (up to --wait minutes) for BCA
+        to pay the QR of No 8, then Inquiry, Refund (field errors) and partial refund.
+        The Excel is saved after each part, so nothing is lost if it is stopped.
     py tools\\bca_sit.py generate --xlsx Skenario.xlsx
         No 1-8 and 10-18 for Generate QR. No 8 makes a QR (Rp1.000) for BCA to pay
         (No 9): its content is printed and saved as logs\\bca_sit_qr.png.
@@ -261,6 +265,8 @@ def run_inquiry(tok, ref=None, pref=None):
         st, out, rq, rs = call(P_QUERY, tok, inq_body(ref, pref))
         status = str(out.get("latestTransactionStatus", ""))
         if status == "00":
+            record(9, "QR No 8 dibayar tim BCA (inquiry status 00)", "2005100", st, out, rq, rs,
+                   also=lambda o: str(o.get("latestTransactionStatus")) == "00")
             record(19, "QR sudah dibayar (tanpa tips)", "2005100", st, out, rq, rs,
                    also=lambda o: str(o.get("latestTransactionStatus")) == "00")
             info = out.get("additionalInfo") or {}
@@ -275,8 +281,34 @@ def run_inquiry(tok, ref=None, pref=None):
             print("  (QR belum dibayar: setelah tim BCA bayar, jalankan inquiry lagi untuk No 19)")
     else:
         print("  Belum ada QR dari langkah 'generate' (atau isi --ref dan --pref): No 1-7, 19, 24 dilewati")
+        status = ""
     st, out, rq, rs = call(P_QUERY, tok, inq_body(f"{random.getrandbits(128):032x}", pref_no()))
     record(25, "data tidak ditemukan (referensi asal)", "4045101", st, out, rq, rs)
+    return status == "00"
+
+
+def wait_paid(minutes):
+    """Ask BCA every 20 s whether the QR of No 8 is paid (not written to the Excel)."""
+    state = load_state()
+    if not state.get("referenceNo"):
+        return False
+    print(f"\nMenunggu QR No 8 dibayar tim BCA (maks {minutes} menit). Kirim logs\\bca_sit_qr.png "
+          f"ke grup WA dan minta dibayar Rp1.000. Ctrl+C untuk berhenti.")
+    end = time.time() + minutes * 60
+    tok, tok_at = token(), time.time()
+    while time.time() < end:
+        if time.time() - tok_at > 600:
+            tok, tok_at = token(), time.time()
+        _, out, _, _ = call(P_QUERY, tok, inq_body(state["referenceNo"], state["partnerReferenceNo"]))
+        if str(out.get("latestTransactionStatus", "")) == "00":
+            print("  Sudah dibayar.")
+            return True
+        left = int((end - time.time()) / 60)
+        print(f"  belum dibayar (status {out.get('latestTransactionStatus') or out.get('responseCode')}), "
+              f"sisa {left} menit", flush=True)
+        time.sleep(20)
+    print("  Belum dibayar sampai batas waktu. Setelah dibayar jalankan: inquiry, lalu refund.")
+    return False
 
 
 def refund_body(state, amount=None, **change):
@@ -337,6 +369,17 @@ def run_refund(tok, do):
 
 
 # ---------------------------------------------------------------- output
+NOTES = {
+    9: "Pembayaran QR No 8 oleh tim BCA; status dibayar dicek dengan Inquiry.",
+    20: "Tidak dipakai: merchant tidak memakai fitur tips.",
+    21: "Tidak dipakai: merchant tidak memakai fitur tips.",
+    23: "Tidak dipakai: merchant tidak memakai fitur tips.",
+    26: "Perlu pembayaran 1,5 jam setelah generate; dites terpisah bila diminta.",
+    27: "Tidak dipakai: merchant tidak memakai fitur tips.",
+    38: "Perlu 4 kali refund pada satu transaksi; dites terpisah bila diminta.",
+}
+
+
 def _blocks(value):
     """"[label]\ntext\n\n[label]\ntext" -> {label: text} (in order)."""
     import re
@@ -379,6 +422,17 @@ def write_xlsx(src):
         v = str(ws.cell(r, 1).value or "")
         if v.startswith("Tanggal Pengujian"):
             ws.cell(r, 1).value = f"Tanggal Pengujian: {datetime.datetime.now():%d-%m-%Y}"
+        elif v.startswith("Nama Layanan API") and not v.split(":", 1)[1].strip():
+            ws.cell(r, 1).value = "Nama Layanan API: QRIS MPM Reguler (Generate, Inquiry, Notification, Refund)"
+        elif v.startswith("Nama Pengguna Layanan") and not v.split(":", 1)[1].strip():
+            ws.cell(r, 1).value = "Nama Pengguna Layanan: NEO PHOTO"
+    notes_col = cols.get("Notes")
+    if notes_col:
+        for no, note in NOTES.items():
+            r = rows.get(str(no))
+            if r and not str(ws.cell(r, notes_col).value or "").strip():
+                ws.cell(r, notes_col).value = note
+                ws.cell(r, notes_col).alignment = wrap
     out = LOGS / f"SIT_hasil_{STAMP}.xlsx"
     wb.save(out)
     return out
@@ -386,7 +440,8 @@ def write_xlsx(src):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=("generate", "inquiry", "refund"))
+    ap.add_argument("step", choices=("semua", "generate", "inquiry", "refund"))
+    ap.add_argument("--wait", type=int, default=60, help="semua: menit menunggu QR dibayar (default 60)")
     ap.add_argument("--xlsx", help="file Excel skenario BCA (atau hasil langkah sebelumnya)")
     ap.add_argument("--do", choices=("negative", "partial", "full"), default="negative",
                     help="refund: negative = field salah (tanpa refund), partial = No 32 + 37, full = No 31")
@@ -400,8 +455,28 @@ def main():
     LOGS.mkdir(exist_ok=True)
     print(f"server {BASE}   merchant {MID}   terminal {TID}   partner {PARTNER}   channel {CHANNEL}")
     tok = token()
+
+    def save():
+        if a.xlsx and RESULTS:
+            out = write_xlsx(a.xlsx)
+            if out:
+                print(f"  (Excel tersimpan: {out})")
+
     try:
-        if a.step == "generate":
+        if a.step == "semua":
+            run_generate(tok)
+            save()
+            paid = run_inquiry(token())
+            save()
+            if not paid:
+                paid = wait_paid(a.wait)
+            if paid:
+                run_inquiry(token())
+                save()
+                run_refund(token(), "negative")
+                save()
+                run_refund(token(), "partial")
+        elif a.step == "generate":
             run_generate(tok)
         elif a.step == "inquiry":
             run_inquiry(tok, a.ref, a.pref)
