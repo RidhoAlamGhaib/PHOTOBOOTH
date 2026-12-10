@@ -23,6 +23,7 @@ from pathlib import Path
 LOG = logging.getLogger("remote")
 DRIVE_API = "https://www.googleapis.com/drive/v3/files"
 FOLDER_MIME = "application/vnd.google-apps.folder"
+SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
 MANIFEST_NAME = ".drive_sync.json"
 _SAFE_NAME = re.compile(r"^[^\\/:*?\"<>|\x00-\x1f]{1,120}$")
 
@@ -39,12 +40,17 @@ def list_public_folder(folder_id, api_key, timeout=20):
     while True:
         params = {"q": f"'{folder_id}' in parents and trashed = false", "key": api_key,
                   "fields": "nextPageToken, files(id, name, mimeType, md5Checksum, size, "
-                            "copyRequiresWriterPermission)",
+                            "copyRequiresWriterPermission, shortcutDetails)",
                   "pageSize": "1000", "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"}
         if token:
             params["pageToken"] = token
         data = _get_json(DRIVE_API + "?" + urllib.parse.urlencode(params), timeout)
-        out.extend(data.get("files", []))
+        for f in data.get("files", []):
+            # A shortcut to a folder counts as that folder (sync reads the target).
+            sd = f.get("shortcutDetails") or {}
+            if f.get("mimeType") == SHORTCUT_MIME and sd.get("targetMimeType") == FOLDER_MIME:
+                f = dict(f, id=sd.get("targetId") or f.get("id"), mimeType=FOLDER_MIME)
+            out.append(f)
         token = data.get("nextPageToken")
         if not token:
             return out
@@ -172,11 +178,21 @@ def sync_frames(folder_id, api_key, frames_root):
         manifest = json.loads(man_path.read_text(encoding="utf-8"))
     except Exception:
         manifest = {}
-    res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "errors": [], "stopped": ""}
+    res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "errors": [], "stopped": "",
+           "listed": 0, "loose_png": 0}
     seen = set()
     refused_in_row = 0
     try:
-        for sub in _list(folder_id, api_key):
+        top = _list(folder_id, api_key)
+        res["listed"] = len(top)
+        res["loose_png"] = sum(1 for f in top if f.get("mimeType") != FOLDER_MIME
+                               and (f.get("name") or "").lower().endswith(".png"))
+        LOG.info(f"[FRAMES] folder {folder_id}: {len(top)} item; sub-folder: "
+                 + (", ".join(f.get("name") or "?" for f in top if f.get("mimeType") == FOLDER_MIME)
+                    or "-")
+                 + (f"; lain: {', '.join(sorted({(f.get('mimeType') or '?').rsplit('.', 1)[-1] for f in top if f.get('mimeType') != FOLDER_MIME}))}"
+                    if any(f.get("mimeType") != FOLDER_MIME for f in top) else ""))
+        for sub in top:
             if sub.get("mimeType") != FOLDER_MIME:
                 continue
             name = (sub.get("name") or "").strip()
