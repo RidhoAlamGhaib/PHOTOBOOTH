@@ -1,7 +1,7 @@
 # Building NeoPhoto.exe
 
 How to turn `NeoPhoto.py` into a Windows app folder you can copy to the booth PC.
-Uses **PyInstaller** in *one-folder* mode.
+Uses **PyInstaller** (one-file exe). `build.bat` does everything below in one go; this page explains it.
 
 ---
 
@@ -24,7 +24,13 @@ py -m venv .venv-build
 .venv-build\Scripts\activate
 python -m pip install --upgrade pip
 pip install pyinstaller pyqt5 opencv-python numpy pillow qrcode google-api-python-client google-auth google-auth-oauthlib pywin32 truststore certifi PyQtWebEngine
+pip install mediapipe
+pip install cryptography
 ```
+
+`cryptography` is only for the tools (`tools\bca_test.py`, `tools\make_bca_key.py`); the app works without it.
+
+`mediapipe`: any recent version (0.10.x or 1.x, every Python 3 version). Install it **inside** `.venv-build` (after `activate`, or `.venv-build\Scripts\python.exe -m pip install mediapipe`), not with `py -m pip`. The face model `models\face_landmarker.task` is in the repo and goes into the exe. mediapipe also installs `opencv-contrib-python`; that is fine (same `cv2`, more modules). If `import cv2` breaks after it, run `pip uninstall -y opencv-python opencv-contrib-python` then `pip install opencv-contrib-python`.
 
 What each one is for:
 
@@ -32,6 +38,7 @@ What each one is for:
 |---|---|
 | `pyqt5` | the whole UI |
 | `opencv-python`, `numpy` | camera frames, filters, beautify, video |
+| `mediapipe` | beauty (478 face points: skin smoothing, eyes, teeth, slim). Without it the app still runs, beauty is just off and the Beauty button is hidden. Adds ~60 MB to the exe. |
 | `pillow` | frame compositing, stamping, printing |
 | `qrcode` | QR on the print + done screen |
 | `google-api-python-client`, `google-auth`, `google-auth-oauthlib` | Drive upload |
@@ -50,8 +57,25 @@ python NeoPhoto.py
 Run from the `photobooth` folder with the venv active:
 
 ```bat
-pyinstaller --noconfirm --onefile --clean --windowed --name NeoPhoto --add-data "EDSDK\Dll;EDSDK\Dll" --hidden-import canon_edsdk --hidden-import effects --hidden-import dnp_status --hidden-import web_bridge --hidden-import PyQt5.QtWebEngineWidgets --hidden-import win32print --hidden-import win32ui --hidden-import win32con --hidden-import qrcode --hidden-import truststore --hidden-import certifi --hidden-import google.oauth2.credentials --hidden-import google_auth_oauthlib.flow --hidden-import google.auth.transport.requests --hidden-import googleapiclient.discovery --hidden-import googleapiclient.http --collect-data googleapiclient --collect-data certifi --exclude-module tkinter NeoPhoto.py
+pyinstaller --noconfirm --onefile --clean --windowed --name NeoPhoto ^
+  --add-data "EDSDK\Dll;EDSDK\Dll" ^
+  --add-data "stickers;stickers" --add-data "foto_bareng;foto_bareng" --add-data "models;models" ^
+  --hidden-import canon_edsdk --hidden-import effects --hidden-import stickers --hidden-import fotobareng ^
+  --hidden-import remote_sync --hidden-import guide --hidden-import PyQt5.QtSvg --hidden-import beauty --hidden-import looks --hidden-import dnp_status ^
+  --hidden-import web_bridge --hidden-import PyQt5.QtWebEngineWidgets ^
+  --hidden-import win32print --hidden-import win32ui --hidden-import win32con ^
+  --hidden-import qrcode --hidden-import truststore --hidden-import certifi ^
+  --hidden-import google.oauth2.credentials --hidden-import google_auth_oauthlib.flow ^
+  --hidden-import google.auth.transport.requests ^
+  --hidden-import googleapiclient.discovery --hidden-import googleapiclient.http ^
+  --hidden-import mediapipe --collect-data mediapipe --collect-binaries mediapipe ^
+  --collect-data googleapiclient --collect-data certifi ^
+  --exclude-module tkinter ^
+  NeoPhoto.py
 ```
+
+This is the same command as in `build.bat`. When a new `.py` module is added to the app, add a
+`--hidden-import` for it in **both** places.
 
 Camera-only test exe (keeps the console so you can read its output):
 
@@ -66,6 +90,10 @@ Why each flag:
 | `--windowed` | No black console window behind the booth UI. Output goes to `logs\` instead. |
 | `--add-data "EDSDK\Dll;EDSDK\Dll"` | Ships the 64-bit Canon DLLs inside the exe. Optional: without it, put `EDSDK.dll` + `EdsImage.dll` next to the exe (or in an `EDSDK\Dll` folder next to it) instead. |
 | `--hidden-import canon_edsdk` | It's imported lazily (only when `camera.source = "canon"`), so force it into the bundle. |
+| `--hidden-import stickers / fotobareng / remote_sync / beauty / looks` | The app's own modules: stickers, foto bareng, frames / products / updates from Drive, beauty, film looks. |
+| `--hidden-import guide --hidden-import PyQt5.QtSvg` | Customer quick guide (step cards and their vector pictures). |
+| `--add-data stickers / foto_bareng / models` | Built-in sticker pack, "Geng Kucing" set and face model inside the exe (fallback when the folders are missing). |
+| `--collect-data mediapipe --collect-binaries mediapipe` | Beauty and face points; without it beauty is off in the exe. |
 | `--hidden-import win32*` | The printing modules are imported inside functions. |
 | `--collect-data googleapiclient` | The Drive client needs its bundled API discovery files. Without this, upload fails with `UnknownApiNameOrVersion: drive v3`. |
 | `--exclude-module tkinter` | Not used; smaller build. |
@@ -92,7 +120,7 @@ the exe's folder. If nothing is found, the error lists every folder it searched.
 ## 4. Copy the runtime files next to the exe
 
 When frozen, the app reads and writes everything **next to `NeoPhoto.exe`**, not inside the bundle.
-Don't bundle these with `--add-data`; copy them after building. For `--onefile` (exe lands in `dist\`):
+Copy these after building (`build.bat` does it). For `--onefile` (exe lands in `dist\`):
 
 ```bat
 mkdir dist\NeoPhoto
@@ -100,11 +128,17 @@ move /Y dist\NeoPhoto.exe dist\NeoPhoto\
 xcopy /E /I /Y frames dist\NeoPhoto\frames
 xcopy /E /I /Y models dist\NeoPhoto\models
 xcopy /E /I /Y fonts dist\NeoPhoto\fonts
+xcopy /E /I /Y stickers dist\NeoPhoto\stickers
+xcopy /E /I /Y foto_bareng dist\NeoPhoto\foto_bareng
 copy /Y CyStat64.dll dist\NeoPhoto\
 copy /Y config.json dist\NeoPhoto\
 ```
 
 (Without `--onefile` the exe is already in `dist\NeoPhoto\`; skip the first two lines.)
+
+`stickers\`, `foto_bareng\` and `models\` are also built into the exe (`--add-data`) as a fallback: face stickers
+and face detection work even if those folders are missing on the booth PC. A `stickers\` folder
+next to the exe wins over the built-in set, so new stickers can be added without rebuilding.
 
 Copy these too **if you have them**:
 
@@ -114,11 +148,14 @@ Copy these too **if you have them**:
 | `models\` | Face detector for Spotlight / Big Eyes / Big Head effects | Always (without it those effects fall back to a weaker detector) |
 | `CyStat64.dll` | DNP status library (64-bit): paper left + printer status on the home screen | Always (in the repo) |
 | `config.json` | All settings | Always (if missing, the app writes defaults on first run) |
-| `client_secret.json` | Google OAuth client | Drive upload |
-| `oauth_token.json` | Saved Google login | Optional: skips the first-run browser login |
+| `client_secret.json` | Google OAuth client | Drive upload, products, app updates |
+| `oauth_token.json` | Saved Google login (Menu Admin → Login Google Drive on one booth, then copy to all) | Drive upload, products, app updates |
 | `codes.json` | Access codes | `access_code.mode = "paid"` |
 | `thank_you.png` / `thank_you.txt` | Uploaded into each guest's folder | Optional |
 | `fonts\` | Fredoka (titles) + Nunito (text) `.ttf` | Yes (without it the app falls back to Segoe UI) |
+| `stickers\` | Face stickers (PNG + `stickers.json`, see `stickers\README.md`) | Optional: the exe has the built-in set; needed for your own stickers |
+| `foto_bareng\` | Foto bareng sets: one folder per set, PNG per pose (see `foto_bareng\README.md`) | Optional: the exe has "Geng Kucing"; needed for your own sets |
+| `backgrounds\` | Pictures for the per-step backgrounds (Settings > Tampilan) | Only if you use picture backgrounds |
 | `session_stats.json` | Session counter | Only if you want to keep the old count |
 
 `captures\` and `logs\` are created automatically.
@@ -131,13 +168,22 @@ NeoPhoto\
 ├─ _internal\            <- only without --onefile (don't touch)
 ├─ EDSDK.dll, EdsImage.dll  <- only if you didn't bundle them with --add-data
 ├─ config.json
-├─ client_secret.json    (optional)
+├─ client_secret.json    (Drive, products, updates)
+├─ oauth_token.json      (Drive login, same file on every booth)
 ├─ frames\
 ├─ models\
 ├─ fonts\
+├─ stickers\            (optional: your own stickers)
+├─ foto_bareng\         (optional: your own foto bareng sets)
+├─ backgrounds\         (optional: background pictures)
 ├─ captures\             (auto)
-└─ logs\                 (auto)
+├─ logs\                 (auto)
+├─ products_central.json (auto: shared product list from Drive)
+└─ _update\              (auto: last update + previous exe for rollback)
 ```
+
+Keep the folder somewhere the app can write (e.g. `C:\NeoPhoto`, not `C:\Program Files`):
+app updates replace `NeoPhoto.exe` in place.
 
 ## 5. One-click rebuild: `build.bat`
 
@@ -161,17 +207,26 @@ Run `dist\NeoPhoto\NeoPhoto.exe`, then open the newest `logs\photobooth_YYYYMMDD
 | Config loaded | `[CONFIG] OK loaded from ...\config.json` |
 | Canon | `[CAMERA] source=canon`, `[CANON] session opened`, `[CANON] live view -> PC` |
 | Fonts | `[FONT] ui='Nunito' display='Fredoka'` |
+| Stickers | `[STICKER] reading ...\stickers\stickers.json`, then `[STICKER] 8 sticker(s): pita, kucing, ...` |
+| Foto bareng | `[FOTOBARENG] ...\foto_bareng: 1 set(s) geng_kucing` |
+| Beauty | `[BEAUTY] ready: mediapipe ..., FaceLandmarker ...face_landmarker.task`. `MediaPipe not available` = mediapipe missing from the build venv: install it there and rebuild. `model not found` = `models\face_landmarker.task` missing. |
 | HTTPS | `[TLS] using the Windows certificate store (truststore)` |
 | Website DB | `[DB] uploaded session ...` |
 | Drive | `[GDRIVE] subfolder created: https://drive.google.com/...` |
 | Print | `[PRINT] copy 1/1 sent=True` |
-| Individual photos | `[INDIV] saved 6/6 to ...\captures\SESSION_...` |
+| Individual photos | `[INDIV] saved 6/6 to ...\captures\SESSION_...; 4 for Drive (picked)` |
+| Frames / products / update check | `[REMOTE] Frame: ... \| Produk: ... \| Aplikasi: sudah versi terbaru (2026.12.2)` (20 s after start) |
 
 Do one full session: shoot → pick → frame → extra print → print → scan the QR with your phone.
-The first Drive upload opens a browser for Google login. **Do this once on the booth PC before
-the event**; after that `oauth_token.json` is reused.
 
-Keys: tap the top-left corner 3 times (or press `Esc`) and enter `admin.exit_password` from `config.json` to close the app; `F12` shows session stats.
+Google login: the app **never** opens a browser login by itself (not in a session either). Log in
+once with Menu Admin → Login Google Drive, then copy `oauth_token.json` + `client_secret.json` to
+every booth. Without a working login the Drive upload is skipped; photos are still printed and saved.
+
+Menu Admin: the ADMIN button on the home screen (or tap the top-left corner 3 times / `Esc`), then
+`admin.exit_password` (outlet staff: updates and the safe settings) or `admin.super_password`
+(everything: Login Google Drive, Atur Produk, payment / Drive / machine settings). With no
+`super_password` the admin password opens everything. `F12` shows session stats.
 
 ## 7. Troubleshooting
 
@@ -185,6 +240,9 @@ Keys: tap the top-left corner 3 times (or press `Esc`) and enter `admin.exit_pas
 | `No module named 'google'` / `'qrcode'` in the log | That package wasn't installed in the venv you built from. Activate the venv, run the `pip install` line from step 2, check with `python -c "import qrcode, googleapiclient, truststore"`, rebuild. |
 | `CERTIFICATE_VERIFY_FAILED` / `self-signed certificate in certificate chain` | Build with `truststore` + `certifi` installed (step 2). Log must show `[TLS] using the Windows certificate store`. |
 | `OAuth client secrets not found` | Copy `client_secret.json` next to `NeoPhoto.exe`. |
+| `Google Drive belum login (Menu Admin > Login Google Drive)` | No or expired `oauth_token.json`: log in from Menu Admin, copy the token to the other booths. |
+| `insufficientParentPermissions` | `gdrive.folder_id` is a folder made by hand in Drive; use the id from the log line `[GDRIVE] sessions go to 'NEO PHOTO Booth'`. |
+| `Unable to find the server at www.googleapis.com` | Internet / DNS on the booth PC (try DNS 8.8.8.8). Folder creation retries 3 times. |
 | `[PRINT] pywin32 not available` | `pip install pywin32` in the build venv, then rebuild. |
 | App starts then closes instantly, no window | Check `logs\` for `Uncaught exception`. For a visible console while debugging, rebuild without `--windowed`. |
 | Antivirus / SmartScreen blocks the exe | Common false positive for PyInstaller apps. Allow the `NeoPhoto` folder in Windows Security, or code-sign the exe. |
@@ -192,6 +250,26 @@ Keys: tap the top-left corner 3 times (or press `Esc`) and enter `admin.exit_pas
 
 ## 8. Updating later
 
-- Code change (`NeoPhoto.py`, `canon_edsdk.py`): rebuild, then replace `NeoPhoto.exe` (plus
-  `_internal\` if you build without `--onefile`) on the booth PC. Keep its `config.json`, `captures\`, `logs\` and `oauth_token.json`.
-- Settings, frames or fonts only: no rebuild needed. Edit or copy the files next to the exe.
+**Code change → app update over Drive** (booths on 2026.12.2 or newer):
+
+1. Raise `APP_VERSION` in `NeoPhoto.py` (e.g. `2026.12.2` → `2026.12.3`).
+2. Run `build.bat`.
+3. With the same `oauth_token.json`, `client_secret.json` and `config.json` (`gdrive.folder_id`) as
+   the booths in the project folder:
+   `.venv-build\Scripts\python.exe tools\publish_update.py --notes "what changed"`
+4. On each booth: Menu Admin → Update Aplikasi → Update sekarang (only from the home screen, no
+   customer). Rollback: close the app, copy `_update\NeoPhoto.prev.exe` over `NeoPhoto.exe`.
+
+Only `NeoPhoto.exe` is replaced. Booths older than 2026.12.2 have no update button: copy the new
+`NeoPhoto.exe` by hand once (keep `config.json`, `captures\`, `logs\`, `oauth_token.json`).
+
+**No rebuild needed for:**
+- Settings: Menu Admin → Setting.
+- Frames: the public Drive frames folder (see `README-FRAME-PRODUK-UPDATE.md`), or copy into `frames\`.
+- Products and prices: Menu Admin → Atur Produk.
+- Stickers / foto bareng sets / fonts: copy the folders next to the exe.
+
+**BCA QRIS keys** are part of `NeoPhoto.py` (not config): after filling them, rebuild and publish
+like any code change. With the build venv's Python (`.venv-build\Scripts\python.exe`):
+`tools\bca_test.py` checks the keys without opening the app, `tools\make_bca_key.py C:\Bcakey`
+makes a new RSA key pair (keep it outside the project folder).

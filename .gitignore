@@ -9,3 +9,9 @@ client_secret.json
 oauth_token.json
 pending_sessions.json
 webdata/
+products_central.json
+_update/
+frames/.drive_sync.json
+*.pem
+logs/
+tools/bca_key/

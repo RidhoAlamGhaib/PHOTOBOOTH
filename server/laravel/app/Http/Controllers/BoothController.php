@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * NEO PHOTO booth <-> website.
@@ -14,10 +15,31 @@ use Illuminate\Support\Facades\Log;
  * anti-bot check sees a real browser), then posts from inside that page:
  *   POST /booth/promo    {"code": "..."}            -> is the promo code valid?
  *   POST /booth/session  {session_id, customer, ...} -> customers / orders / order_items
- * Both need the X-Api-Key header (BOOTH_API_KEY in .env) and the page's CSRF token.
+ *   POST /booth/coupon   {"code": "..."}            -> order_items row for a paid order
+ * All need the X-Api-Key header (BOOTH_API_KEY in .env) and the page's CSRF token.
  */
 class BoothController extends Controller
 {
+    /**
+     * Status order yang kodenya boleh dipakai di booth. 'manual' adalah kode
+     * yang dibuat lewat dashboard, sengaja dipisah dari 'paid' supaya tidak
+     * ikut terhitung sebagai penjualan.
+     *
+     * @var array<int, string>
+     */
+    private const REDEEMABLE_STATUSES = ['paid', 'manual'];
+
+    /**
+     * Sheets a code prints at least, per product id (config services.booth.default_prints).
+     * BigRoom: two sheets as standard.
+     */
+    private static function defaultPrints(?int $productId): int
+    {
+        $map = (array) config('services.booth.default_prints', []);
+
+        return $productId !== null ? max(1, (int) ($map[$productId] ?? 1)) : 1;
+    }
+
     public function bridge()
     {
         return response()->view('booth.bridge')->header('Cache-Control', 'no-store');
@@ -26,12 +48,14 @@ class BoothController extends Controller
     private function authorized(Request $r): bool
     {
         $key = (string) config('services.booth.key', '');
+
         return $key !== '' && hash_equals($key, (string) $r->header('X-Api-Key', ''));
     }
 
     private static function str(array $in, string $k, int $max): string
     {
         $v = isset($in[$k]) && is_scalar($in[$k]) ? trim((string) $in[$k]) : '';
+
         return mb_substr($v, 0, $max, 'UTF-8');
     }
 
@@ -47,7 +71,7 @@ class BoothController extends Controller
 
     public function promo(Request $r)
     {
-        if (!$this->authorized($r)) {
+        if (! $this->authorized($r)) {
             return response()->json(['error' => 'unauthorized'], 401);
         }
         $code = trim((string) $r->input('code', ''));
@@ -55,21 +79,165 @@ class BoothController extends Controller
             return response()->json(['valid' => false, 'message' => 'Kode promo tidak ditemukan'], 404);
         }
         $p = DB::table('promos')->where('code', $code)->first();
-        if (!$p) {
+        if (! $p) {
             return response()->json(['valid' => false, 'message' => 'Kode promo tidak ditemukan'], 404);
         }
         if (config('services.booth.promo_single_use', true) && $p->order_id !== null) {
             return response()->json(['valid' => false, 'message' => 'Kode promo sudah pernah dipakai'], 409);
         }
         $type = strtolower(trim((string) $p->Type));
+
         return response()->json([
-            'valid'   => true,
-            'id'      => (int) $p->id,
-            'code'    => $p->code,
-            'nama'    => $p->nama,
-            'diskon'  => (int) preg_replace('/[^0-9]/', '', (string) $p->diskon),
+            'valid' => true,
+            'id' => (int) $p->id,
+            'code' => $p->code,
+            'nama' => $p->nama,
+            'diskon' => (int) preg_replace('/[^0-9]/', '', (string) $p->diskon),
             'percent' => in_array($type, self::percentTypes(), true) || str_contains((string) $p->diskon, '%'),
         ]);
+    }
+
+    /**
+     * Coupon mode: the code the website generated for an order (order_items.code).
+     * Valid when its order is paid; the booth picks the layout from printType and
+     * prints printCount sheets. Read-only: nothing is marked used here.
+     */
+    public function coupon(Request $r)
+    {
+        if (! $this->authorized($r)) {
+            return response()->json(['error' => 'unauthorized'], 401);
+        }
+        $code = trim((string) $r->input('code', ''));
+        $notFound = ['valid' => false, 'reason' => 'not_found', 'message' => 'Kode tidak ditemukan'];
+        if ($code === '' || mb_strlen($code) > 255) {
+            return response()->json($notFound, 404);
+        }
+        $item = DB::table('order_items')
+            ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->where('order_items.code', $code)
+            ->orderByDesc('order_items.id')
+            ->select('order_items.id', 'order_items.order_id', 'order_items.product_id',
+                'order_items.printType', 'order_items.printCount', 'orders.status')
+            ->first();
+        if (! $item) {
+            return response()->json($notFound, 404);
+        }
+        if (! in_array(strtolower(trim((string) $item->status)), self::REDEEMABLE_STATUSES, true)) {
+            return response()->json(['valid' => false, 'reason' => 'not_paid',
+                'message' => 'Pesanan belum lunas'], 409);
+        }
+
+        return response()->json([
+            'valid' => true,
+            'order_id' => (int) $item->order_id,
+            'item_id' => (int) $item->id,
+            'product_id' => $item->product_id !== null ? (int) $item->product_id : null,
+            'print_type' => $item->printType,
+            'print_count' => max((int) $item->printCount,
+                self::defaultPrints($item->product_id !== null ? (int) $item->product_id : null)),
+        ]);
+    }
+
+    /**
+     * The customer pressed MULAI: use the code up (order_items.used_at / used_machine).
+     * Without the used_at column yet: start anyway, nothing is marked.
+     */
+    public function couponUse(Request $r)
+    {
+        if (! $this->authorized($r)) {
+            return response()->json(['error' => 'unauthorized'], 401);
+        }
+        $in = $r->json()->all();
+        $code = self::str($in, 'code', 255);
+        $itemId = self::int($in, 'item_id');
+        $q = DB::table('order_items')
+            ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->where('order_items.code', $code);
+        if ($itemId > 0) {
+            $q->where('order_items.id', $itemId);
+        }
+        $item = $code === '' ? null
+            : $q->orderByDesc('order_items.id')->select('order_items.id', 'orders.status')->first();
+        if (! $item) {
+            return response()->json(['valid' => false, 'reason' => 'not_found',
+                'message' => 'Kode tidak ditemukan'], 404);
+        }
+        if (! in_array(strtolower(trim((string) $item->status)), self::REDEEMABLE_STATUSES, true)) {
+            return response()->json(['valid' => false, 'reason' => 'not_paid',
+                'message' => 'Pesanan belum lunas'], 409);
+        }
+        if (! Schema::hasColumn('order_items', 'used_at')) {
+            return response()->json(['valid' => true, 'ok' => true, 'item_id' => (int) $item->id,
+                'marked' => false]);
+        }
+        $set = ['used_at' => Carbon::now('Asia/Jakarta')->format('Y-m-d H:i:s')];
+        $machine = self::str($in, 'machine', 60);
+        $outlet = self::str($in, 'outlet', 60);
+        if (Schema::hasColumn('order_items', 'used_outlet')) {
+            $set['used_machine'] = $machine !== '' ? $machine : null;
+            $set['used_outlet'] = $outlet !== '' ? $outlet : null;
+        } elseif (Schema::hasColumn('order_items', 'used_machine')) {
+            $both = trim($machine.' '.$outlet);
+            $set['used_machine'] = $both !== '' ? mb_substr($both, 0, 60) : null;
+        }
+        $n = DB::table('order_items')->where('id', $item->id)->whereNull('used_at')->update($set);
+        if ($n !== 1) {
+            return response()->json(['valid' => false, 'reason' => 'used',
+                'message' => 'Kode sudah dipakai'], 409);
+        }
+
+        return response()->json(['valid' => true, 'ok' => true, 'item_id' => (int) $item->id, 'marked' => true]);
+    }
+
+    /**
+     * A coupon session is finished on the booth: what the customer got
+     * (layout, frame picked, photos, sheets printed, soft-file folder), for reports.
+     */
+    public function couponDone(Request $r)
+    {
+        if (! $this->authorized($r)) {
+            return response()->json(['error' => 'unauthorized'], 401);
+        }
+        if (! Schema::hasColumn('order_items', 'used_frame')) {
+            return response()->json(['ok' => true, 'saved' => false]);
+        }
+        $in = $r->json()->all();
+        $code = self::str($in, 'code', 255);
+        $itemId = self::int($in, 'item_id');
+        if ($code === '') {
+            return response()->json(['ok' => false, 'reason' => 'not_found'], 404);
+        }
+        $q = DB::table('order_items')->where('code', $code);
+        if ($itemId > 0) {
+            $q->where('id', $itemId);
+        }
+        $id = $q->orderByDesc('id')->value('id');
+        if (! $id) {
+            return response()->json(['ok' => false, 'reason' => 'not_found'], 404);
+        }
+        $machine = self::str($in, 'machine', 60);
+        $outlet = self::str($in, 'outlet', 60);
+        $set = [
+            'used_layout' => self::str($in, 'layout', 120) ?: null,
+            'used_frame' => self::str($in, 'frame', 120) ?: null,
+            'used_photos' => min(65535, self::int($in, 'photos')),
+            'used_prints' => min(65535, self::int($in, 'prints')),
+            'used_done_at' => Carbon::now('Asia/Jakarta')->format('Y-m-d H:i:s'),
+            'used_folder_url' => self::str($in, 'folder_url', 255) ?: null,
+        ];
+        $row = DB::table('order_items')->where('id', $id)->first(['used_at', 'used_machine', 'used_outlet']);
+        if (empty($row->used_at)) {
+            $set['used_at'] = $set['used_done_at'];
+        }
+        if (empty($row->used_machine) && $machine !== '') {
+            $set['used_machine'] = $machine;
+        }
+        if (empty($row->used_outlet) && $outlet !== '') {
+            $set['used_outlet'] = $outlet;
+        }
+        DB::table('order_items')->where('id', $id)->update($set);
+
+        return response()->json(['ok' => true, 'saved' => true, 'item_id' => (int) $id]);
     }
 
     /**
@@ -78,7 +246,7 @@ class BoothController extends Controller
      */
     public function session(Request $r)
     {
-        if (!$this->authorized($r)) {
+        if (! $this->authorized($r)) {
             return response()->json(['error' => 'unauthorized'], 401);
         }
         $in = $r->json()->all();
@@ -88,7 +256,7 @@ class BoothController extends Controller
         }
         $tz = 'Asia/Jakarta';
         $at = self::str($in, 'created_at', 19);
-        if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $at)) {
+        if (! preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $at)) {
             $at = Carbon::now($tz)->format('Y-m-d H:i:s');
         }
         $now = Carbon::now($tz)->format('Y-m-d H:i:s');
@@ -125,7 +293,7 @@ class BoothController extends Controller
                 return response()->json(['ok' => true, 'order_id' => (int) $existing->id, 'duplicate' => true]);
             }
         }
-        if ($productId > 0 && !DB::table('products')->where('id', $productId)->exists()) {
+        if ($productId > 0 && ! DB::table('products')->where('id', $productId)->exists()) {
             return response()->json(['error' => "product_id $productId not in products"], 422);
         }
 
@@ -139,7 +307,7 @@ class BoothController extends Controller
                 if ($telp !== '') {
                     $custId = DB::table('customers')->where('telp', $telp)->orderByDesc('id')->value('id');
                 }
-                if (!$custId && $existing) {
+                if (! $custId && $existing) {
                     $custId = $existing->customer_id;      // second post without a phone
                 }
                 if ($custId) {
@@ -197,14 +365,17 @@ class BoothController extends Controller
                     DB::table('promos')->where('id', $promoId)->whereNull('order_id')
                         ->update(['order_id' => $orderId, 'updated_at' => $now]);
                 }
+
                 return ['order_id' => $orderId, 'customer_id' => $custId];
             });
         } catch (\Throwable $e) {
-            Log::error('[booth] session ' . $sid . ': ' . $e->getMessage());
+            Log::error('[booth] session '.$sid.': '.$e->getMessage());
+
             // Only an authorised booth gets here, so it may see why (shows up in the booth log).
             return response()->json(['error' => 'database error',
-                                     'detail' => mb_substr($e->getMessage(), 0, 300)], 500);
+                'detail' => mb_substr($e->getMessage(), 0, 300)], 500);
         }
+
         return response()->json(['ok' => true] + $result);
     }
 }
