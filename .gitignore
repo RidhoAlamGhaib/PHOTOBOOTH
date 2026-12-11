@@ -13,3 +13,5 @@ products_central.json
 _update/
 frames/.drive_sync.json
 *.pem
+logs/
+tools/bca_key/
