@@ -1,0 +1,221 @@
+{
+  "countdown_seconds": 5,
+  "camera_warmup_seconds": 5,
+  "mirror": true,
+  "max_retakes_per_shot": 2,
+  "review_auto_confirm_seconds": 5,
+  "shots_per_session": 4,
+  "extra_shots": 2,
+  "individual_photos": {
+    "save": true,
+    "upload": true,
+    "apply_filter": true,
+    "jpeg_quality": 100,
+    "upload_all": true,
+    "edit_all_photos": true
+  },
+  "true_color": true,
+  "beautify_strength": 0.01,
+  "slot_order": "legacy",
+  "camera": {
+    "source": "canon",
+    "index": "auto",
+    "backend": "any",
+    "width": "auto",
+    "height": "auto",
+    "fit_mode": "cover",
+    "edsdk_dll_dir": "",
+    "canon_max_long_side": 3000,
+    "canon_use_af": true,
+    "canon_fail_timeout_s": 30,
+    "match_liveview_color": true,
+    "skin_tone_fix": true
+  },
+  "camera_index": null,
+  "pricing": {
+    "price": 35000,
+    "free_photos": 0,
+    "bonus_price": 5000,
+    "extra_print_price": 10000
+  },
+  "layouts": [
+    {
+      "id": "grid4",
+      "name": "4 Foto — Grid 2×2",
+      "paper": "4x6 portrait",
+      "poses": 4,
+      "frame_dir": "frames/ad",
+      "cut": "none"
+    },
+    {
+      "id": "5 Pose",
+      "name": "5 FOTO, Beda dari yang lain",
+      "poses": 5,
+      "frame_dir": "frames/a",
+      "cut": "none"
+    },
+    {
+      "id": "2 Pose",
+      "name": "2 Pose Besar",
+      "poses": 2,
+      "frame_dir": "frames/b",
+      "cut": "none"
+    },
+    {
+      "id": "1 Pose",
+      "name": "1 Pose 1 Memori",
+      "poses": 1,
+      "frame_dir": "frames/c",
+      "cut": "none"
+    }
+  ],
+  "default_layout_id": "grid4",
+  "video_fps": 25,
+  "bts_speed": 1,
+  "bts_max_duration_s": 30.0,
+  "moving_clip_s": 3.0,
+  "moving_speed": 1.0,
+  "video_short_side_px": 480,
+  "print_bar_phase1_pct": 60,
+  "print_bar_step": 2,
+  "print_tick_ms": 40,
+  "printing": {
+    "enabled": true,
+    "mode": "DSRX",
+    "printer_cut": "ds-rx1-1 (cut)",
+    "printer_non_cut": "ds-rx1-1 (non_cut)",
+    "preferred_printer": "",
+    "paper_size": "4x6",
+    "dpi": 600,
+    "max_extra_prints": 3,
+    "media": {
+      "enabled": true,
+      "warn_below": 50,
+      "block_when_empty": true,
+      "printer_name": "DS-RX1",
+      "dnp_dll_dir": "",
+      "poll_s": 15
+    },
+    "other": {
+      "printer": "",
+      "paper_w_mm": 100,
+      "paper_h_mm": 150,
+      "quality": "best",
+      "media_type": "matte",
+      "paper_name": "",
+      "fit_mode": "driver"
+    }
+  },
+  "gdrive": {
+    "enabled": true,
+    "event_name": "Wedding-Event",
+    "folder_id": "1DzegRklKYX3LLsk02HKrjL8WzikGyiFy",
+    "client_secrets_path": "client_secret.json",
+    "token_path": "oauth_token.json"
+  },
+  "stamp": {
+    "qr_size_pct": 0.06,
+    "qr_position": "top-left",
+    "password_position": "bottom-right",
+    "password_font_pct": 0.02,
+    "qr_inset_x_pct": 0.03,
+    "qr_inset_y_pct": 0.035,
+    "password_inset_x_pct": 0.03,
+    "password_inset_y_pct": 0.035
+  },
+  "access_code": {
+    "mode": "free"
+  },
+  "payment": {
+    "mode": "qris",
+    "qris_provider": "midtrans",
+    "coupon_start_minutes": 5,
+    "bca_terminal_id": "",
+    "midtrans_share_percent": 5
+  },
+  "booth_name": "NEO-01",
+  "outlet": "",
+  "admin": {
+    "exit_password": "1234",
+    "super_password": ""
+  },
+  "customer_form": {
+    "enabled": true,
+    "required": [
+      "name",
+      "phone"
+    ],
+    "optin_locked": true
+  },
+  "cleanup": {
+    "enabled": true,
+    "drive_days": 30,
+    "drive_permanent_delete": true,
+    "local_days": 30,
+    "logs_days": 60
+  },
+  "ui": {
+    "studio_name": "NEO PHOTO STUDIO",
+    "app_title": "Photobooth Ceria",
+    "tagline": "Abadikan momen seru kamu — empat foto, satu memori.",
+    "start_button": "Mulai Sesi  →",
+    "backgrounds": {
+      "home": "",
+      "capture": "",
+      "payment": "",
+      "edit": "",
+      "print": ""
+    },
+    "background_image": ""
+  },
+  "remote": {
+    "frames_folder_id": "",
+    "drive_api_key": "",
+    "sync_minutes": 30
+  },
+  "product_overrides": {},
+  "capture": {
+    "full_frame": true,
+    "ready_seconds": 60,
+    "mode": "normal",
+    "continuous_countdown": 5,
+    "continuous_preview": 1.5,
+    "remote": false,
+    "remote_max_photos": 20,
+    "remote_countdown": 5,
+    "remote_idle_minutes": 15
+  },
+  "session_timer": {
+    "photo_minutes": 5,
+    "frame_minutes": 3,
+    "extend_minutes": 1,
+    "max_extends": 1
+  },
+  "foto_bareng": {
+    "enabled": true
+  },
+  "stickers": {
+    "enabled": true,
+    "live": true,
+    "video": true,
+    "soft_file": true
+  },
+  "beauty": {
+    "enabled": true,
+    "intensity": 0.6,
+    "live": true
+  },
+  "filters": {
+    "extra_effects": false
+  },
+  "guide": {
+    "enabled": true,
+    "auto": true,
+    "read_seconds": 5
+  },
+  "softfile": {
+    "page": true,
+    "days": 3,
+    "hold_label": "3 bulan"
+  }
+}

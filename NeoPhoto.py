@@ -840,17 +840,17 @@ class QrisClient:
 #   (paste the whole "-----BEGIN ... PRIVATE KEY-----" block between the quotes).
 # Per BCA's Technical Documentation: SNAP QR MPM Generate QR v2.4, Inquiry v2.4,
 # QRIS Notification v2.1, OpenAPI OAuth & Signature v2.0.
-BCA_IS_PRODUCTION   = False
+BCA_IS_PRODUCTION   = True
 BCA_BASE_URL        = ""        # empty = UAT (devapi), or api.klikbca.com when BCA_IS_PRODUCTION
 BCA_CLIENT_ID       = ""        # X-CLIENT-KEY
 BCA_CLIENT_SECRET   = ""
 BCA_PARTNER_ID      = ""        # X-PARTNER-ID: Kode Grup (merchant reguler) / partner name
-BCA_CHANNEL_ID      = "95251"   # CHANNEL-ID (EDC WSID, per BCA's document)
+BCA_CHANNEL_ID      = ""   # CHANNEL-ID (EDC WSID, per BCA's document)
 BCA_MERCHANT_ID     = ""        # Merchant ID from BCA (same for every booth)
 BCA_TERMINAL_ID     = ""        # Terminal ID; a booth with its own: Settings > Pembayaran
 BCA_PRIVATE_KEY_PEM = """"""
 BCA_SANDBOX_URL     = "https://devapi.klikbca.com"     # BCA's UAT environment
-BCA_PRODUCTION_URL  = "https://api.klikbca.com"
+BCA_PRODUCTION_URL  = "https://devapi.klikbca.com"
 BCA_PATH_TOKEN      = "/openapi/v1.0/access-token/b2b"
 BCA_PATH_GENERATE   = "/openapi/v1.0/qr/qr-mpm-generate"
 BCA_PATH_QUERY      = "/openapi/v1.0/qr/qr-mpm-query"
@@ -1464,14 +1464,14 @@ def _rp(n):
 #   "https://neophoto.example/booth_session.php"
 # Empty = sessions are not uploaded. SESSIONS_API_KEY must equal BOOTH_API_KEY
 # in booth_config.php on the server. Fill both in on the booth PC before building.
-SESSIONS_URL = ""
-SESSIONS_API_KEY = ""
+SESSIONS_URL = "https://neophotoindonesia.my.id"
+SESSIONS_API_KEY = "test"
 # Preferred: the Laravel site itself, reached through a hidden browser so the
 # hosting's anti-bot check (Imunify360) lets the booth through. Set the site's
 # base URL, e.g. "https://neophotoindonesia.my.id" (routes /booth/bridge,
 # /booth/session, /booth/promo from server/laravel). When set, SESSIONS_URL is
 # not used. SESSIONS_API_KEY must equal BOOTH_API_KEY in the site's .env.
-BOOTH_SITE_URL = ""
+BOOTH_SITE_URL = "https://neophotoindonesia.my.id"
 
 
 def _site_url(url):
