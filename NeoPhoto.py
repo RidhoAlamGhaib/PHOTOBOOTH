@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.14"
+APP_VERSION = "2026.12.15"
 
 
 # --- CONFIG ---
@@ -11312,6 +11312,17 @@ class MainWindow(QMainWindow):
                     if r["errors"]:
                         line += f", {len(r['errors'])} gagal"
                     lines.append(line)
+                    counts = r.get("counts") or {}
+                    if counts:
+                        on_drive = sum(c[0] for c in counts.values())
+                        here = sum(c[1] for c in counts.values())
+                        lines.append(f"  \u2022 Jumlah: Drive {on_drive} frame, mesin {here} frame"
+                                     + ("" if on_drive == here else " (beda!)"))
+                        for folder, (d, m) in sorted(counts.items()):
+                            if d != m:
+                                lines.append(f"  \u2022 {folder}: Drive {d}, mesin {m}")
+                    for dup in (r.get("duplicates") or [])[:3]:
+                        lines.append(f"  \u2022 {dup}")
                     if r.get("stopped"):
                         lines.append(f"  \u2022 Berhenti: {r['stopped']}")
                     elif not r["folders"]:
