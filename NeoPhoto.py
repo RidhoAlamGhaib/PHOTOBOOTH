@@ -3890,12 +3890,7 @@ class MainWindow(QMainWindow):
                 w.deleteLater()
         self.layout_buttons = []
         self._lp_selected_layout = None
-        self.layout_strip.addStretch()
-        for layout_def in self._sale_layouts():
-            card = self._make_layout_card(layout_def)
-            self.layout_strip.addWidget(card)
-            self.layout_buttons.append((card, layout_def))
-        self.layout_strip.addStretch()
+        self._fill_layout_strip(self._sale_layouts())
         LOG.info(f"[PRODUCTS] layout list updated ({len(self.layouts)})")
 
     # ================= MACHINE STATUS FOR THE WEBSITE =================
@@ -4381,14 +4376,10 @@ class MainWindow(QMainWindow):
         self.layout_strip = QHBoxLayout(strip_host)
         self.layout_strip.setContentsMargins(20, 8, 20, 8)
         self.layout_strip.setSpacing(16)
-        self.layout_strip.addStretch()
         self.layout_buttons = []
         self._lp_selected_layout = None
-        for layout_def in self._sale_layouts():
-            card = self._make_layout_card(layout_def)
-            self.layout_strip.addWidget(card)
-            self.layout_buttons.append((card, layout_def))
-        self.layout_strip.addStretch()
+        self._coupon_choose = False      # a code without a layout: the customer picks one
+        self._fill_layout_strip(self._sale_layouts())
         self.layout_strip_scroll.setWidget(strip_host)
         enable_touch_scroll(self.layout_strip_scroll)
         self.btn_layout_back = QPushButton("← KEMBALI", screen)
@@ -4404,8 +4395,7 @@ class MainWindow(QMainWindow):
             }}
             QPushButton:hover {{ background: {COLORS['pink_soft']}; }}
         """)
-        self.btn_layout_back.clicked.connect(
-            lambda: self.stack.setCurrentIndex(self.SCREEN_HOME))
+        self.btn_layout_back.clicked.connect(self._layout_back)
         self._add_shadow(self.btn_layout_back, blur=18, y_offset=4, alpha=110)
         self.btn_layout_next = QPushButton("LANJUT →", screen)
         self.btn_layout_next.setFixedHeight(64)
@@ -4534,11 +4524,41 @@ class MainWindow(QMainWindow):
             meta_parts.append(layout_def["paper"].upper())
         self.lp_caption_meta.setText("  ·  ".join(meta_parts))
 
+    def _fill_layout_strip(self, layouts):
+        """Put these layouts in the picker's strip (if it doesn't show them already)."""
+        layouts = list(layouts or [])
+        if [l for _, l in self.layout_buttons] == layouts and self.layout_buttons:
+            return
+        while self.layout_strip.count():
+            item = self.layout_strip.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.layout_buttons = []
+        self._lp_selected_layout = None
+        self.layout_strip.addStretch()
+        for layout_def in layouts:
+            card = self._make_layout_card(layout_def)
+            self.layout_strip.addWidget(card)
+            self.layout_buttons.append((card, layout_def))
+        self.layout_strip.addStretch()
+
+    def _layout_back(self):
+        if getattr(self, "_coupon_choose", False):    # back to typing the code
+            self._coupon_choose = False
+            self._coupon = None
+            self._goto_coupon_input()
+            return
+        self.stack.setCurrentIndex(self.SCREEN_HOME)
+
     def _confirm_layout_selection(self):
         chosen = self._lp_selected_layout
         if chosen is None:
-            sale = self._sale_layouts()
-            chosen = sale[0] if sale else self.current_layout
+            shown = [l for _, l in self.layout_buttons]
+            chosen = shown[0] if shown else self.current_layout
+        if getattr(self, "_coupon_choose", False):
+            self._coupon_layout_chosen(chosen)
+            return
         self._pick_layout(chosen)
 
     def _fit_lp_layout(self):
@@ -4597,7 +4617,7 @@ class MainWindow(QMainWindow):
         pc_h = max(60, avail_h)
         self.lp_preview_container.setGeometry(pc_x, pc_y, pc_w, pc_h)
         chosen = self._lp_selected_layout
-        sale = self._sale_layouts()
+        sale = [l for _, l in self.layout_buttons]
         if chosen is None and sale:
             chosen = self.current_layout if self.current_layout in sale else sale[0]
             self._on_layout_card_clicked(chosen, self.layout_buttons[
@@ -4626,6 +4646,8 @@ class MainWindow(QMainWindow):
         if len(sale) == 1:
             self._pick_layout(sale[0])
             return
+        self._coupon_choose = False
+        self._fill_layout_strip(sale)
         self.stack.setCurrentIndex(self.SCREEN_LAYOUTS)
         QTimer.singleShot(0, self._fit_lp_layout)
 
@@ -6216,8 +6238,12 @@ class MainWindow(QMainWindow):
         if status != "ok":
             self._coupon_reject("Kode belum bisa dicek", data)
             return
-        lay = self._layout_for_print_type(data.get("print_type"))
-        if lay is None:
+        free_pick = not str(data.get("print_type") if data.get("print_type") is not None else "").strip()
+        lay = None if free_pick else self._layout_for_print_type(data.get("print_type"))
+        if free_pick and not self.layouts:
+            self._coupon_reject("Layout tidak tersedia", "Belum ada layout di mesin ini.")
+            return
+        if lay is None and not free_pick:
             LOG.warning(f"[COUPON] {code}: printType {data.get('print_type')!r} has no layout "
                         f"on this machine")
             self._coupon_reject("Frame tidak tersedia",
@@ -6236,6 +6262,16 @@ class MainWindow(QMainWindow):
         self._coupon = {"code": code, "order_id": data.get("order_id"),
                         "item_id": data.get("item_id"),
                         "print_type": data.get("print_type"), "print_count": prints}
+        if free_pick:
+            # Code without a layout (no printType): the customer picks any layout of this
+            # machine, then straight to the photos (nothing to pay).
+            LOG.info(f"[COUPON] {code} ok: order {data.get('order_id')}, no layout in the order: "
+                     f"customer picks, {prints} print(s)")
+            self.cp_status.setText(f"✓ Kode valid · pilih layout · {prints} cetak")
+            self._coupon_choose = True
+            self._fill_layout_strip(self.layouts)
+            QTimer.singleShot(700, self._show_coupon_layouts)
+            return
         LOG.info(f"[COUPON] {code} ok: order {data.get('order_id')}, layout {lay.get('id')}, "
                  f"{prints} print(s)")
         self.cp_status.setText(f"✓ Kode valid · {lay.get('name', '')} · {prints} cetak")
@@ -6247,6 +6283,28 @@ class MainWindow(QMainWindow):
         # Straight to the live camera: stickers, then MULAI FOTO (only that uses the code).
         QTimer.singleShot(700, lambda: self.stack.currentIndex() == self.SCREEN_COUPON
                           and self._coupon and self._access_done())
+
+    def _show_coupon_layouts(self):
+        if not (self._coupon_choose and self._coupon and self.stack.currentIndex() == self.SCREEN_COUPON):
+            return
+        self.stack.setCurrentIndex(self.SCREEN_LAYOUTS)
+        QTimer.singleShot(0, self._fit_lp_layout)
+
+    def _coupon_layout_chosen(self, lay):
+        """The layout picked for a code without one: start like any code."""
+        self._coupon_choose = False
+        if not self._coupon or lay is None:
+            self._reset_to_home()
+            return
+        code = self._coupon["code"]
+        self._coupon["print_type"] = lay.get("print_type", lay.get("id"))
+        LOG.info(f"[COUPON] {code}: customer picked layout {lay.get('id')}")
+        self._apply_layout(lay)
+        self._customer = {}
+        self._promo = None
+        self._payment_info = None
+        self._session_access_code = code
+        self._access_done()
 
     def _flush_sessions_now(self):
         if self.web_bridge is not None:
@@ -10635,6 +10693,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_upload_session, daemon=True).start()
 
     def _reset_to_home(self):
+        self._coupon_choose = False
         self._admin_level = None            # admin rights end with the settings / editor screen
         if hasattr(self, "_phase_timer"):
             self._stop_phase()
