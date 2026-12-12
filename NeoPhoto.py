@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.14"
+APP_VERSION = "2026.12.15"
 
 
 # --- CONFIG ---
@@ -840,15 +840,15 @@ class QrisClient:
 #   (paste the whole "-----BEGIN ... PRIVATE KEY-----" block between the quotes).
 # Per BCA's Technical Documentation: SNAP QR MPM Generate QR v2.4, Inquiry v2.4,
 # QRIS Notification v2.1, OpenAPI OAuth & Signature v2.0.
-BCA_IS_PRODUCTION   = True
+BCA_IS_PRODUCTION   = False
 BCA_BASE_URL        = ""        # empty = UAT (devapi), or api.klikbca.com when BCA_IS_PRODUCTION
-BCA_CLIENT_ID       = ""        # X-CLIENT-KEY
-BCA_CLIENT_SECRET   = ""
-BCA_PARTNER_ID      = ""        # X-PARTNER-ID: Kode Grup (merchant reguler) / partner name
-BCA_CHANNEL_ID      = ""   # CHANNEL-ID (EDC WSID, per BCA's document)
-BCA_MERCHANT_ID     = ""        # Merchant ID from BCA (same for every booth)
-BCA_TERMINAL_ID     = ""        # Terminal ID; a booth with its own: Settings > Pembayaran
-BCA_PRIVATE_KEY_PEM = """"""
+BCA_CLIENT_ID       = "20cc52be-ba2a-4415-b929-6a9bbb8e019b"        # X-CLIENT-KEY
+BCA_CLIENT_SECRET   = "0bb9c63d-c8d8-428f-9804-cb992c86cb71"
+BCA_PARTNER_ID      = "0062"        # X-PARTNER-ID: Kode Grup (merchant reguler) / partner name
+BCA_CHANNEL_ID      = "95251"   # CHANNEL-ID (EDC WSID, per BCA's document)
+BCA_MERCHANT_ID     = "004096097"        # Merchant ID from BCA (same for every booth)
+BCA_TERMINAL_ID     = "A1AAY811"        # Terminal ID; a booth with its own: Settings > Pembayaran
+BCA_PRIVATE_KEY_PEM = """-----BEGIN PRIVATE KEY-----MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQClsXKTt7KOOCKSkNLUF5Pq4IOt2a7Jx+9ep0kLb8+aVCRjPOd7ZeDzLOcR4D1yvdds30/Q8YPhBbCwtslvr7/iVuOkhO7M5DOsmAkQFZRomvwUyQDWkL5+srlx2T0pH+adiSv1ZlL96VeL3mljcUzkI067O+6XU4g/Xf3Uns4eEu3Zy5lKkXtsIFh6y8HNFx9vGoc3dftn8/b3CRcMStJn4PwWB+nhZOWzzerlwV8yFKr8BU61nG+VqvV+FJFnKgf1UNG7Ntue4H/BSeAJ5p82o75Q0veVPlJLGlhiCPf22OGnwOpkIMVV2j+yxc05EJj1ogCf8FaK2Wuvax7lN6g7AgMBAAECggEAGko1+k8u0xcAEU5OTV2yWBWofwinjZeeGOAlHF3wzDVmkqJivjcTgrIQtcrlJRQPHtSt5uKzQJx1BQzzmDeEFCciNoPrGfJpaoyy/2zVH+XbcnbUHbdYqmS0POaxqBlKL5vIsEa8i1IfVG+FPESJZTde8iFXwYX8+8TvlfFelfG8lIEoaTm1l9Oq0xGn62ScA9DzZIQqsveYx34buzfFVvvEVQ1Ha5/rHVBVRqIiMgiFoPhUMTquQr5FVJS/L4nWPjyFZi1LhOpfYpxActktHnLywHDWd5SGRk+miKMFufmyHvz4ZqXSqa0HR3u3z5z7ytSvZ9NtSXQf9Tb4aq2WyQKBgQDPvjCEWw5TGi2KOdZtWF/8JFxkwL9sswxAA65jXs2KCW4Jb6WkJs8Wna1hBYIPBEUNAi9iW+15Q682rNVj9RzU8n9fmm0lF+AIsbNbSGWDeCjlV2He7eB0m5uDf6eyJwNqD0Oj+cFUl2ASKyavxDas6hMKSk82nxYVDLsZF8haaQKBgQDMLrEhTzpQhZ4AhREsmL6WXNnNGS8vV4fRXVEk6rEnQzSeA7YmV5JhiexuLjSVZBckty5QQ8zjAjFQepxg1JznxhOkjhqB7H78mCuiTvYvPTqTK40qBkKz2YWUu4rO5wbc2UvkZ5XaWNVReR79qk3UkDGKNTXbckIqQGLNWPyxAwKBgQCM82wTwXw8ojxX1tpIIngtqbYOnkDDTdB39odx4Lbwe2lveZMXh0VnAODMPWJ7Mdhv9RWVVO4RIv1UyXuXcI15ZndJtIttaX+WJouc2cgWpYaJ5PoAucFbHOEtHYX4eEP2yBiKv0CPVo3WhfSfuS+nrsHwb27Djrj620JuyhYkUQKBgH26JqIPKiZZEKDbT2b5qynlhMvxPQfWyzAVWRj1Vx6JGIZQXMIhXGapSifSVdjDqCiYj3EnPqtuNzWKOm65nOBvLLtAMXxdRxh9DylDm/4cosvqnmMJNduPDt012lRrF+O3/i5nxnOMDda8UWP7kS9Zlte2yjIVmj5wJSazK+5HAoGACipxhMDLOqHb2Nb8QxBnkKmpPo3QR6V6KpFDJCOR5uP26q7KeRBpU9tyagrVgFuW6I+YDIsKnQeWy9xyINjhiMSNJ/ilK2MDx2zXnLkVNlA4ERZYlO7ZpbThEow+QNu+Rc6uSBs/bHv6P+cGKcaiGKLBPOhCKDoBg8zual289co=-----END PRIVATE KEY-----"""
 BCA_SANDBOX_URL     = "https://devapi.klikbca.com"     # BCA's UAT environment
 BCA_PRODUCTION_URL  = "https://devapi.klikbca.com"
 BCA_PATH_TOKEN      = "/openapi/v1.0/access-token/b2b"
