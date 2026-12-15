@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.16"
+APP_VERSION = "2026.12.17"
 
 
 # --- CONFIG ---
@@ -1482,7 +1482,7 @@ BOOTH_SITE_URL = "https://neophotoindonesia.my.id"
 # Backup site on another domain (e.g. behind Cloudflare), same Laravel app and the same
 # BOOTH_API_KEY: used by itself while the main site can't be reached. Can also be set
 # without a new exe: Setting > "URL website cadangan" (config website.backup_url).
-BOOTH_SITE_URL_BACKUP = ""
+BOOTH_SITE_URL_BACKUP = "https://mainserver.neophotoindonesia.my.id"
 
 
 def _site_urls():
