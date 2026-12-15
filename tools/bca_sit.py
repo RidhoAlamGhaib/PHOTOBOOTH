@@ -209,16 +209,26 @@ def common(path, sc, tok, make_body, service):
     st, out, rq, rs = call(path, tok, make_body(), ts=datetime.datetime.now().strftime("%d-%m-%Y %H:%M:%S"))
     record(6, pre + "X-TIMESTAMP format salah", f"400{sc}01", st, out, rq, rs)
     ext = ext_id()
-    call(path, tok, make_body(), ext=ext)
-    st, out, rq, rs = call(path, tok, make_body(), ext=ext)
+    # Generate: another amount than the QR of No 8, so BCA does not see the same QR twice.
+    body7 = make_body()
+    if "amount" in body7:
+        body7["amount"]["value"] = "1500.00"
+    call(path, tok, body7, ext=ext)
+    st, out, rq, rs = call(path, tok, body7, ext=ext)
     record(7, pre + "X-EXTERNAL-ID dipakai ulang", f"409{sc}00", st, out, rq, rs)
 
 
 def run_generate(tok):
     print("\nGenerate QR (service code 47)")
-    common(P_GEN, "47", tok, gen_body, "Generate")
-    body = gen_body()
-    st, out, rq, rs = call(P_GEN, tok, body)
+    # No 8 first, before any other QR is made: right after another Rp1.000 QR on the same
+    # terminal, BCA UAT answered 5004700 General Error. A 5xx is tried again (new reference).
+    for attempt in range(3):
+        body = gen_body()
+        st, out, rq, rs = call(P_GEN, tok, body)
+        if not (500 <= int(st or 0) < 600) or attempt == 2:
+            break
+        print(f"  No 8: BCA menjawab {out.get('responseCode')} {out.get('responseMessage')}, coba lagi 20 detik")
+        time.sleep(20)
     if record(8, "format sesuai, X-PARTNER-ID & CHANNEL-ID sesuai", "2004700", st, out, rq, rs,
               also=lambda o: bool(o.get("qrContent"))):
         state = {"referenceNo": out.get("referenceNo"), "partnerReferenceNo": body["partnerReferenceNo"],
@@ -234,6 +244,7 @@ def run_generate(tok):
             print(f"  Gambar QR: {LOGS / 'bca_sit_qr.png'}")
         except Exception as e:
             print(f"  (gambar QR tidak dibuat: {e})")
+    common(P_GEN, "47", tok, gen_body, "Generate")
     for no, label, kw in [(10, "X-PARTNER-ID salah", {"partner": PARTNER + "!"}),
                           (11, "CHANNEL-ID salah", {"channel": CHANNEL + "X"}),
                           (12, "X-PARTNER-ID & CHANNEL-ID salah", {"partner": PARTNER + "!", "channel": CHANNEL + "X"})]:

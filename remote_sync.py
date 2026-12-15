@@ -4,9 +4,9 @@ helpers for app updates (version compare, hashing, putting a new exe in place).
 Frames: one Drive folder shared "Anyone with the link can view". Each sub-folder
 is a frame folder (its name = the folder under frames/ on the booth, e.g.
 "ST8dup"), holding the frame PNGs. The booth reads it with a Google API key (no
-sign-in), downloads new / changed PNGs into frames/<name>/ and removes PNGs it
-downloaded earlier that are gone from Drive. PNGs put in frames/ by hand are
-never touched.
+sign-in) and makes frames/<name>/ match it: every PNG compared by name and content,
+missing / different ones downloaded, PNGs not on Drive removed from those folders.
+Folders that are not on Drive are never touched.
 """
 
 import hashlib
@@ -39,7 +39,7 @@ def list_public_folder(folder_id, api_key, timeout=20):
     out, token = [], None
     while True:
         params = {"q": f"'{folder_id}' in parents and trashed = false", "key": api_key,
-                  "fields": "nextPageToken, files(id, name, mimeType, md5Checksum, size, "
+                  "fields": "nextPageToken, files(id, name, mimeType, md5Checksum, size, modifiedTime, "
                             "copyRequiresWriterPermission, shortcutDetails)",
                   "pageSize": "1000", "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"}
         if token:
@@ -165,12 +165,25 @@ def _list(folder_id, api_key):
         raise
 
 
+def _md5_file(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def sync_frames(folder_id, api_key, frames_root):
-    """Bring frames_root/<sub>/ up to date with the Drive folder.
-    Returns {"added": n, "updated": n, "removed": n, "folders": [...], "errors": [...],
-    "stopped": "" or why the run stopped early}. Stops at once when the PC is
-    offline, and after 5 refusals in a row (Google limiting downloads); frames
-    gone from Drive are removed only after a complete run."""
+    """Make frames_root/<sub>/ match the Drive folder, every frame every time (not only
+    new ones): each PNG on Drive is compared by name and content (MD5 of the file on
+    this PC against Drive's), missing or different ones are downloaded, and PNGs in a
+    folder that Drive has but that are not on Drive (old frames, renamed files, copies
+    put there by hand or from git) are removed after a complete run. Folders that are
+    not on Drive are left alone, except the ones synced earlier and now gone.
+    Returns {"added", "updated", "removed": n, "folders": [...], "counts":
+    {folder: [on Drive, on this PC]}, "duplicates": [...], "errors": [...],
+    "stopped": "" or why it stopped early, "listed", "loose_png"}. Stops at once when
+    the PC is offline, and after 5 refusals in a row (Google limiting downloads)."""
     frames_root = Path(frames_root)
     frames_root.mkdir(parents=True, exist_ok=True)
     man_path = frames_root / MANIFEST_NAME
@@ -178,9 +191,10 @@ def sync_frames(folder_id, api_key, frames_root):
         manifest = json.loads(man_path.read_text(encoding="utf-8"))
     except Exception:
         manifest = {}
-    res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "errors": [], "stopped": "",
-           "listed": 0, "loose_png": 0}
-    seen = set()
+    res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "counts": {}, "duplicates": [],
+           "errors": [], "stopped": "", "listed": 0, "loose_png": 0}
+    seen = set()            # "folder/file.png" on Drive
+    drive_folders = set()
     refused_in_row = 0
     try:
         top = _list(folder_id, api_key)
@@ -192,14 +206,20 @@ def sync_frames(folder_id, api_key, frames_root):
                     or "-")
                  + (f"; lain: {', '.join(sorted({(f.get('mimeType') or '?').rsplit('.', 1)[-1] for f in top if f.get('mimeType') != FOLDER_MIME}))}"
                     if any(f.get("mimeType") != FOLDER_MIME for f in top) else ""))
-        for sub in top:
-            if sub.get("mimeType") != FOLDER_MIME:
-                continue
+        subs = sorted((f for f in top if f.get("mimeType") == FOLDER_MIME),
+                      key=lambda f: (f.get("name") or "").lower())
+        for sub in subs:
             name = (sub.get("name") or "").strip()
-            if not _SAFE_NAME.match(name) or name in (".", ".."):
+            if not _SAFE_NAME.match(name) or name in (".", "..") or name.startswith("."):
                 res["errors"].append(f"nama folder tidak valid: {name!r}")
                 continue
+            if name.lower() in {d.lower() for d in drive_folders}:
+                res["duplicates"].append(f"folder {name} (dua folder bernama sama, yang kedua dilewati)")
+                continue
+            drive_folders.add(name)
             res["folders"].append(name)
+            # One file per name (Windows ignores case): two with the same name -> the newest.
+            files = {}
             for f in _list(sub["id"], api_key):
                 fname = (f.get("name") or "").strip()
                 if f.get("mimeType") == FOLDER_MIME or not fname.lower().endswith(".png"):
@@ -207,11 +227,29 @@ def sync_frames(folder_id, api_key, frames_root):
                 if not _SAFE_NAME.match(fname):
                     res["errors"].append(f"nama file tidak valid: {name}/{fname!r}")
                     continue
+                key = fname.lower()
+                if key in files:
+                    keep = max(files[key], f, key=lambda x: x.get("modifiedTime") or "")
+                    res["duplicates"].append(f"{name}/{fname} (nama dobel, dipakai yang terbaru)")
+                    files[key] = keep
+                else:
+                    files[key] = f
+            res["counts"][name] = [len(files), 0]
+            for f in sorted(files.values(), key=lambda x: (x.get("name") or "").lower()):
+                fname = f["name"].strip()
                 rel = f"{name}/{fname}"
                 seen.add(rel)
                 dest = frames_root / name / fname
-                md5 = f.get("md5Checksum") or f.get("id")
-                if (dest.exists() and manifest.get(rel) == md5) or manifest.get(rel) == "bad:" + md5:
+                md5 = f.get("md5Checksum") or ""
+                mark = md5 or f.get("id")
+                if manifest.get(rel) == "bad:" + mark:
+                    continue                              # not a PNG; again only when it changes
+                try:
+                    same = dest.exists() and (_md5_file(dest) == md5 if md5 else manifest.get(rel) == mark)
+                except OSError:
+                    same = False
+                if same:
+                    manifest[rel] = mark
                     continue
                 if f.get("copyRequiresWriterPermission"):
                     msg = f"{rel}: {_DOWNLOAD_HINTS['cannotDownloadFile']}"
@@ -224,9 +262,9 @@ def sync_frames(folder_id, api_key, frames_root):
                     refused_in_row = 0
                     if not _is_png(dest):
                         dest.unlink(missing_ok=True)
-                        manifest[rel] = "bad:" + md5          # not again until the file changes
+                        manifest[rel] = "bad:" + mark
                         raise ValueError("bukan file PNG")
-                    manifest[rel] = md5
+                    manifest[rel] = mark
                     res["updated" if existed else "added"] += 1
                     LOG.info(f"[FRAMES] {'updated' if existed else 'added'} {rel}")
                 except Offline:
@@ -243,15 +281,31 @@ def sync_frames(folder_id, api_key, frames_root):
         res["stopped"] = str(e)
         LOG.warning(f"[FRAMES] stopped: {e}")
     if not res["stopped"]:
-        for rel in [r for r in manifest if r not in seen]:
+        # Frames to remove: synced earlier and gone from Drive, plus any PNG in a folder
+        # Drive has that Drive doesn't (old / renamed frames, copies by hand or git).
+        on_drive = {r.lower() for r in seen}
+        extra = {r for r in manifest if r.lower() not in on_drive}
+        for folder in drive_folders:
+            local = frames_root / folder
+            if local.is_dir():
+                extra |= {f"{folder}/{p.name}" for p in local.glob("*.png")
+                          if f"{folder}/{p.name}".lower() not in on_drive}
+        for rel in sorted(extra):
             try:
                 (frames_root / rel).unlink(missing_ok=True)
                 res["removed"] += 1
-                LOG.info(f"[FRAMES] removed {rel} (gone from Drive)")
+                LOG.info(f"[FRAMES] removed {rel} (tidak ada di Drive)")
             except OSError as e:
                 res["errors"].append(f"{rel}: {e}")
                 continue
             manifest.pop(rel, None)
+    for folder, counts in res["counts"].items():
+        local = frames_root / folder
+        counts[1] = len(list(local.glob("*.png"))) if local.is_dir() else 0
+        if counts[0] != counts[1]:
+            LOG.warning(f"[FRAMES] {folder}: Drive {counts[0]} frame, mesin {counts[1]}")
+    for d in res["duplicates"]:
+        LOG.warning(f"[FRAMES] {d}")
     tmp = man_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(manifest, indent=1, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, man_path)

@@ -153,6 +153,21 @@ Drive langsung). Customer lihat thumbnail foto, video, foto individu, sisa waktu
 - Setting → Google Drive & soft file: "QR soft file membuka halaman website" (Ya/Tidak) dan
   "Teks layar selesai: soft file disimpan (hari)" (samakan dengan `SOFTFILE_DAYS`).
 
+## Website cadangan (server utama mati)
+
+Booth bisa pindah sendiri ke website cadangan di domain lain (mis. lewat Cloudflare) saat
+website utama tidak bisa dibuka: halaman tidak terbuka, error Cloudflare 52x, atau jawaban
+502/503/504. Request yang gagal langsung diulang di cadangan. Saat booth sedang tidak dipakai,
+tiap 10 menit booth mencoba website utama lagi.
+
+- Isi di Setting > "URL website cadangan" (config `website.backup_url`, boleh beberapa,
+  pisahkan koma), atau `BOOTH_SITE_URL_BACKUP` di NeoPhoto.py. Tidak perlu build ulang
+  kalau lewat Setting (butuh versi 2026.12.16+).
+- Server cadangan: aplikasi Laravel yang sama, `.env` dengan `BOOTH_API_KEY` yang sama dengan
+  `SESSIONS_API_KEY` booth, `APP_URL` = domain cadangan, dan database salinan server utama.
+- QR soft file dan Remote HP memakai domain yang sedang aktif.
+- Log: `[WEB] now using backup site: …`, `[WEB] trying the main site again: …`.
+
 ## Log
 
 | Log | Arti |
@@ -164,6 +179,7 @@ Drive langsung). Customer lihat thumbnail foto, video, foto individu, sisa waktu
 | `Frame: ID folder / API key belum diisi` | isi di Setting |
 | `Produk & update: Google Drive belum login` | Menu Admin → Login Google Drive |
 | `[SOFTFILE] page ready: https://…/s/…` | link halaman soft file sampai di website |
+| `[WEB] now using backup site: https://…` | website utama mati, pindah ke cadangan |
 | `[SOFTFILE] Drive: removed N session folder(s) past their time` | folder lewat 3 hari dihapus |
 
 ## PC mati otomatis tiap malam

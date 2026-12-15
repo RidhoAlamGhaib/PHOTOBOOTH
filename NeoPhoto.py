@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.14"
+APP_VERSION = "2026.12.17"
 
 
 # --- CONFIG ---
@@ -405,6 +405,11 @@ _FALLBACK_DEFAULTS = {
     # saved on every order in the online database (orders.machine, orders.outlet).
     "booth_name": "NEO-01",
     "outlet": "",
+    # Backup website (another domain, same app): the booth moves there by itself while
+    # the main site is down. Several separated by commas.
+    "website": {
+        "backup_url": "",
+    },
     # Customer contact form after payment, before the photos.
     # required: any of "name", "phone", "email", "instagram".
     # Leaving the app: tap the top-left corner 3x (or press Esc), then this password.
@@ -603,6 +608,8 @@ SETTINGS_SPEC = [
     ("Mesin", [
         ("booth_name", "Nama / nomor mesin", "text", None),
         ("outlet", "Outlet", "text", None),
+        ("website.backup_url", "URL website cadangan (dipakai otomatis kalau website utama mati)",
+         "text", None),
         ("admin.exit_password", "Password admin / karyawan (kosong = tanpa password)", "text", None),
         ("admin.super_password", "Password superadmin (kosong = password admin bisa semua)", "text", None),
     ]),
@@ -840,15 +847,15 @@ class QrisClient:
 #   (paste the whole "-----BEGIN ... PRIVATE KEY-----" block between the quotes).
 # Per BCA's Technical Documentation: SNAP QR MPM Generate QR v2.4, Inquiry v2.4,
 # QRIS Notification v2.1, OpenAPI OAuth & Signature v2.0.
-BCA_IS_PRODUCTION   = True
+BCA_IS_PRODUCTION   = False
 BCA_BASE_URL        = ""        # empty = UAT (devapi), or api.klikbca.com when BCA_IS_PRODUCTION
-BCA_CLIENT_ID       = "20cc52be-ba2a-4415-b929-6a9bbb8e019b"        # X-CLIENT-KEY
-BCA_CLIENT_SECRET   = "0bb9c63d-c8d8-428f-9804-cb992c86cb71"
+BCA_CLIENT_ID       = ""        # X-CLIENT-KEY
+BCA_CLIENT_SECRET   = ""
 BCA_PARTNER_ID      = "0062"        # X-PARTNER-ID: Kode Grup (merchant reguler) / partner name
 BCA_CHANNEL_ID      = "95251"   # CHANNEL-ID (EDC WSID, per BCA's document)
 BCA_MERCHANT_ID     = "004096097"        # Merchant ID from BCA (same for every booth)
 BCA_TERMINAL_ID     = "A1AAY811"        # Terminal ID; a booth with its own: Settings > Pembayaran
-BCA_PRIVATE_KEY_PEM = """-----BEGIN PRIVATE KEY-----MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQClsXKTt7KOOCKSkNLUF5Pq4IOt2a7Jx+9ep0kLb8+aVCRjPOd7ZeDzLOcR4D1yvdds30/Q8YPhBbCwtslvr7/iVuOkhO7M5DOsmAkQFZRomvwUyQDWkL5+srlx2T0pH+adiSv1ZlL96VeL3mljcUzkI067O+6XU4g/Xf3Uns4eEu3Zy5lKkXtsIFh6y8HNFx9vGoc3dftn8/b3CRcMStJn4PwWB+nhZOWzzerlwV8yFKr8BU61nG+VqvV+FJFnKgf1UNG7Ntue4H/BSeAJ5p82o75Q0veVPlJLGlhiCPf22OGnwOpkIMVV2j+yxc05EJj1ogCf8FaK2Wuvax7lN6g7AgMBAAECggEAGko1+k8u0xcAEU5OTV2yWBWofwinjZeeGOAlHF3wzDVmkqJivjcTgrIQtcrlJRQPHtSt5uKzQJx1BQzzmDeEFCciNoPrGfJpaoyy/2zVH+XbcnbUHbdYqmS0POaxqBlKL5vIsEa8i1IfVG+FPESJZTde8iFXwYX8+8TvlfFelfG8lIEoaTm1l9Oq0xGn62ScA9DzZIQqsveYx34buzfFVvvEVQ1Ha5/rHVBVRqIiMgiFoPhUMTquQr5FVJS/L4nWPjyFZi1LhOpfYpxActktHnLywHDWd5SGRk+miKMFufmyHvz4ZqXSqa0HR3u3z5z7ytSvZ9NtSXQf9Tb4aq2WyQKBgQDPvjCEWw5TGi2KOdZtWF/8JFxkwL9sswxAA65jXs2KCW4Jb6WkJs8Wna1hBYIPBEUNAi9iW+15Q682rNVj9RzU8n9fmm0lF+AIsbNbSGWDeCjlV2He7eB0m5uDf6eyJwNqD0Oj+cFUl2ASKyavxDas6hMKSk82nxYVDLsZF8haaQKBgQDMLrEhTzpQhZ4AhREsmL6WXNnNGS8vV4fRXVEk6rEnQzSeA7YmV5JhiexuLjSVZBckty5QQ8zjAjFQepxg1JznxhOkjhqB7H78mCuiTvYvPTqTK40qBkKz2YWUu4rO5wbc2UvkZ5XaWNVReR79qk3UkDGKNTXbckIqQGLNWPyxAwKBgQCM82wTwXw8ojxX1tpIIngtqbYOnkDDTdB39odx4Lbwe2lveZMXh0VnAODMPWJ7Mdhv9RWVVO4RIv1UyXuXcI15ZndJtIttaX+WJouc2cgWpYaJ5PoAucFbHOEtHYX4eEP2yBiKv0CPVo3WhfSfuS+nrsHwb27Djrj620JuyhYkUQKBgH26JqIPKiZZEKDbT2b5qynlhMvxPQfWyzAVWRj1Vx6JGIZQXMIhXGapSifSVdjDqCiYj3EnPqtuNzWKOm65nOBvLLtAMXxdRxh9DylDm/4cosvqnmMJNduPDt012lRrF+O3/i5nxnOMDda8UWP7kS9Zlte2yjIVmj5wJSazK+5HAoGACipxhMDLOqHb2Nb8QxBnkKmpPo3QR6V6KpFDJCOR5uP26q7KeRBpU9tyagrVgFuW6I+YDIsKnQeWy9xyINjhiMSNJ/ilK2MDx2zXnLkVNlA4ERZYlO7ZpbThEow+QNu+Rc6uSBs/bHv6P+cGKcaiGKLBPOhCKDoBg8zual289co=-----END PRIVATE KEY-----"""
+BCA_PRIVATE_KEY_PEM = """"""
 BCA_SANDBOX_URL     = "https://devapi.klikbca.com"     # BCA's UAT environment
 BCA_PRODUCTION_URL  = "https://devapi.klikbca.com"
 BCA_PATH_TOKEN      = "/openapi/v1.0/access-token/b2b"
@@ -1465,13 +1472,28 @@ def _rp(n):
 # Empty = sessions are not uploaded. SESSIONS_API_KEY must equal BOOTH_API_KEY
 # in booth_config.php on the server. Fill both in on the booth PC before building.
 SESSIONS_URL = "https://neophotoindonesia.my.id"
-SESSIONS_API_KEY = "test"
+SESSIONS_API_KEY = ""
 # Preferred: the Laravel site itself, reached through a hidden browser so the
 # hosting's anti-bot check (Imunify360) lets the booth through. Set the site's
 # base URL, e.g. "https://neophotoindonesia.my.id" (routes /booth/bridge,
 # /booth/session, /booth/promo from server/laravel). When set, SESSIONS_URL is
 # not used. SESSIONS_API_KEY must equal BOOTH_API_KEY in the site's .env.
 BOOTH_SITE_URL = "https://neophotoindonesia.my.id"
+# Backup site on another domain (e.g. behind Cloudflare), same Laravel app and the same
+# BOOTH_API_KEY: used by itself while the main site can't be reached. Can also be set
+# without a new exe: Setting > "URL website cadangan" (config website.backup_url).
+BOOTH_SITE_URL_BACKUP = "https://mainserver.neophotoindonesia.my.id"
+
+
+def _site_urls():
+    """Main site first, then the backup site(s), without repeats."""
+    cfg = (CONFIG.get("website", {}) or {}) if isinstance(CONFIG, dict) else {}
+    out = []
+    for u in [BOOTH_SITE_URL, BOOTH_SITE_URL_BACKUP] + str(cfg.get("backup_url", "") or "").split(","):
+        u = _site_url(u)
+        if u and u not in out:
+            out.append(u)
+    return out
 
 
 def _site_url(url):
@@ -3836,12 +3858,14 @@ class MainWindow(QMainWindow):
         if BOOTH_SITE_URL:
             try:
                 import web_bridge
+                sites = _site_urls()
                 self.web_bridge = web_bridge.WebBridge(
-                    _site_url(BOOTH_SITE_URL) + "/booth/bridge", SESSIONS_API_KEY,
-                    BASE_DIR / "webdata", self)
+                    [u + "/booth/bridge" for u in sites], SESSIONS_API_KEY,
+                    BASE_DIR / "webdata", self, on_site_change=self._site_changed)
                 global _bridge_flush
                 _bridge_flush = self._flush_sessions_bridge
-                LOG.info(f"[WEB] using hidden browser for {BOOTH_SITE_URL}")
+                LOG.info(f"[WEB] using hidden browser for {sites[0]}"
+                         + (f" (cadangan: {', '.join(sites[1:])})" if len(sites) > 1 else ""))
             except Exception as e:
                 LOG.error(f"[WEB] hidden browser unavailable ({e}); website calls disabled. "
                           f"Install PyQtWebEngine and rebuild.")
@@ -3890,12 +3914,7 @@ class MainWindow(QMainWindow):
                 w.deleteLater()
         self.layout_buttons = []
         self._lp_selected_layout = None
-        self.layout_strip.addStretch()
-        for layout_def in self._sale_layouts():
-            card = self._make_layout_card(layout_def)
-            self.layout_strip.addWidget(card)
-            self.layout_buttons.append((card, layout_def))
-        self.layout_strip.addStretch()
+        self._fill_layout_strip(self._sale_layouts())
         LOG.info(f"[PRODUCTS] layout list updated ({len(self.layouts)})")
 
     # ================= MACHINE STATUS FOR THE WEBSITE =================
@@ -3949,10 +3968,23 @@ class MainWindow(QMainWindow):
                                  if self._last_session_done else None),
         }
 
+    def _active_site(self):
+        """The website in use now: the main one, or the backup while the main is down."""
+        bridge = getattr(self, "web_bridge", None)
+        return bridge.site if bridge is not None else _site_url(BOOTH_SITE_URL)
+
+    def _site_changed(self, site):
+        LOG.warning(f"[WEB] website aktif sekarang: {site}")
+
     def _send_heartbeat(self):
         """Every minute: tell the website this booth is running (dashboard "Kondisi mesin")."""
         if getattr(self, "web_bridge", None) is None or self._hb_pending or getattr(self, "_shut_down", False):
             return
+        # On the backup site for 10 minutes and nobody at the booth: try the main site again.
+        bridge = self.web_bridge
+        if (bridge.on_backup() and time.time() - bridge.switched_at > 600
+                and self._machine_state()[0] == "idle"):
+            bridge.try_primary()
         if not str(CONFIG.get("booth_name", "") or "").strip():
             return
         try:
@@ -4381,14 +4413,10 @@ class MainWindow(QMainWindow):
         self.layout_strip = QHBoxLayout(strip_host)
         self.layout_strip.setContentsMargins(20, 8, 20, 8)
         self.layout_strip.setSpacing(16)
-        self.layout_strip.addStretch()
         self.layout_buttons = []
         self._lp_selected_layout = None
-        for layout_def in self._sale_layouts():
-            card = self._make_layout_card(layout_def)
-            self.layout_strip.addWidget(card)
-            self.layout_buttons.append((card, layout_def))
-        self.layout_strip.addStretch()
+        self._coupon_choose = False      # a code without a layout: the customer picks one
+        self._fill_layout_strip(self._sale_layouts())
         self.layout_strip_scroll.setWidget(strip_host)
         enable_touch_scroll(self.layout_strip_scroll)
         self.btn_layout_back = QPushButton("← KEMBALI", screen)
@@ -4404,8 +4432,7 @@ class MainWindow(QMainWindow):
             }}
             QPushButton:hover {{ background: {COLORS['pink_soft']}; }}
         """)
-        self.btn_layout_back.clicked.connect(
-            lambda: self.stack.setCurrentIndex(self.SCREEN_HOME))
+        self.btn_layout_back.clicked.connect(self._layout_back)
         self._add_shadow(self.btn_layout_back, blur=18, y_offset=4, alpha=110)
         self.btn_layout_next = QPushButton("LANJUT →", screen)
         self.btn_layout_next.setFixedHeight(64)
@@ -4534,11 +4561,41 @@ class MainWindow(QMainWindow):
             meta_parts.append(layout_def["paper"].upper())
         self.lp_caption_meta.setText("  ·  ".join(meta_parts))
 
+    def _fill_layout_strip(self, layouts):
+        """Put these layouts in the picker's strip (if it doesn't show them already)."""
+        layouts = list(layouts or [])
+        if [l for _, l in self.layout_buttons] == layouts and self.layout_buttons:
+            return
+        while self.layout_strip.count():
+            item = self.layout_strip.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.layout_buttons = []
+        self._lp_selected_layout = None
+        self.layout_strip.addStretch()
+        for layout_def in layouts:
+            card = self._make_layout_card(layout_def)
+            self.layout_strip.addWidget(card)
+            self.layout_buttons.append((card, layout_def))
+        self.layout_strip.addStretch()
+
+    def _layout_back(self):
+        if getattr(self, "_coupon_choose", False):    # back to typing the code
+            self._coupon_choose = False
+            self._coupon = None
+            self._goto_coupon_input()
+            return
+        self.stack.setCurrentIndex(self.SCREEN_HOME)
+
     def _confirm_layout_selection(self):
         chosen = self._lp_selected_layout
         if chosen is None:
-            sale = self._sale_layouts()
-            chosen = sale[0] if sale else self.current_layout
+            shown = [l for _, l in self.layout_buttons]
+            chosen = shown[0] if shown else self.current_layout
+        if getattr(self, "_coupon_choose", False):
+            self._coupon_layout_chosen(chosen)
+            return
         self._pick_layout(chosen)
 
     def _fit_lp_layout(self):
@@ -4597,7 +4654,7 @@ class MainWindow(QMainWindow):
         pc_h = max(60, avail_h)
         self.lp_preview_container.setGeometry(pc_x, pc_y, pc_w, pc_h)
         chosen = self._lp_selected_layout
-        sale = self._sale_layouts()
+        sale = [l for _, l in self.layout_buttons]
         if chosen is None and sale:
             chosen = self.current_layout if self.current_layout in sale else sale[0]
             self._on_layout_card_clicked(chosen, self.layout_buttons[
@@ -4626,6 +4683,8 @@ class MainWindow(QMainWindow):
         if len(sale) == 1:
             self._pick_layout(sale[0])
             return
+        self._coupon_choose = False
+        self._fill_layout_strip(sale)
         self.stack.setCurrentIndex(self.SCREEN_LAYOUTS)
         QTimer.singleShot(0, self._fit_lp_layout)
 
@@ -6216,8 +6275,12 @@ class MainWindow(QMainWindow):
         if status != "ok":
             self._coupon_reject("Kode belum bisa dicek", data)
             return
-        lay = self._layout_for_print_type(data.get("print_type"))
-        if lay is None:
+        free_pick = not str(data.get("print_type") if data.get("print_type") is not None else "").strip()
+        lay = None if free_pick else self._layout_for_print_type(data.get("print_type"))
+        if free_pick and not self.layouts:
+            self._coupon_reject("Layout tidak tersedia", "Belum ada layout di mesin ini.")
+            return
+        if lay is None and not free_pick:
             LOG.warning(f"[COUPON] {code}: printType {data.get('print_type')!r} has no layout "
                         f"on this machine")
             self._coupon_reject("Frame tidak tersedia",
@@ -6236,6 +6299,16 @@ class MainWindow(QMainWindow):
         self._coupon = {"code": code, "order_id": data.get("order_id"),
                         "item_id": data.get("item_id"),
                         "print_type": data.get("print_type"), "print_count": prints}
+        if free_pick:
+            # Code without a layout (no printType): the customer picks any layout of this
+            # machine, then straight to the photos (nothing to pay).
+            LOG.info(f"[COUPON] {code} ok: order {data.get('order_id')}, no layout in the order: "
+                     f"customer picks, {prints} print(s)")
+            self.cp_status.setText(f"✓ Kode valid · pilih layout · {prints} cetak")
+            self._coupon_choose = True
+            self._fill_layout_strip(self.layouts)
+            QTimer.singleShot(700, self._show_coupon_layouts)
+            return
         LOG.info(f"[COUPON] {code} ok: order {data.get('order_id')}, layout {lay.get('id')}, "
                  f"{prints} print(s)")
         self.cp_status.setText(f"✓ Kode valid · {lay.get('name', '')} · {prints} cetak")
@@ -6247,6 +6320,28 @@ class MainWindow(QMainWindow):
         # Straight to the live camera: stickers, then MULAI FOTO (only that uses the code).
         QTimer.singleShot(700, lambda: self.stack.currentIndex() == self.SCREEN_COUPON
                           and self._coupon and self._access_done())
+
+    def _show_coupon_layouts(self):
+        if not (self._coupon_choose and self._coupon and self.stack.currentIndex() == self.SCREEN_COUPON):
+            return
+        self.stack.setCurrentIndex(self.SCREEN_LAYOUTS)
+        QTimer.singleShot(0, self._fit_lp_layout)
+
+    def _coupon_layout_chosen(self, lay):
+        """The layout picked for a code without one: start like any code."""
+        self._coupon_choose = False
+        if not self._coupon or lay is None:
+            self._reset_to_home()
+            return
+        code = self._coupon["code"]
+        self._coupon["print_type"] = lay.get("print_type", lay.get("id"))
+        LOG.info(f"[COUPON] {code}: customer picked layout {lay.get('id')}")
+        self._apply_layout(lay)
+        self._customer = {}
+        self._promo = None
+        self._payment_info = None
+        self._session_access_code = code
+        self._access_done()
 
     def _flush_sessions_now(self):
         if self.web_bridge is not None:
@@ -7966,7 +8061,7 @@ class MainWindow(QMainWindow):
         import secrets
         self._remote_close()
         key = secrets.token_urlsafe(24)
-        r = {"key": key, "url": _site_url(BOOTH_SITE_URL) + "/r/" + key, "ack": 0, "queue": [],
+        r = {"key": key, "url": self._active_site() + "/r/" + key, "ack": 0, "queue": [],
              "busy": False, "waiting": False, "done": False, "auto": False,
              "last": time.monotonic(), "phone": False, "lost": False}
         self.__dict__["_remote_state"] = r
@@ -10250,7 +10345,7 @@ class MainWindow(QMainWindow):
         share_url = share_item = None
         if folder_id and _softfile_page_on() and getattr(self, "web_bridge", None) is not None:
             code = _softfile_code()
-            share_url = f"{_site_url(BOOTH_SITE_URL)}/s/{code}"
+            share_url = f"{self._active_site()}/s/{code}"
             share_item = {"code": code, "folder_id": folder_id, "session_id": self._session_id,
                           "booth_name": str(CONFIG.get("booth_name", "") or "").strip(),
                           "outlet": str(CONFIG.get("outlet", "") or "").strip(),
@@ -10635,6 +10730,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_upload_session, daemon=True).start()
 
     def _reset_to_home(self):
+        self._coupon_choose = False
         self._admin_level = None            # admin rights end with the settings / editor screen
         if hasattr(self, "_phase_timer"):
             self._stop_phase()
@@ -11253,6 +11349,17 @@ class MainWindow(QMainWindow):
                     if r["errors"]:
                         line += f", {len(r['errors'])} gagal"
                     lines.append(line)
+                    counts = r.get("counts") or {}
+                    if counts:
+                        on_drive = sum(c[0] for c in counts.values())
+                        here = sum(c[1] for c in counts.values())
+                        lines.append(f"  \u2022 Jumlah: Drive {on_drive} frame, mesin {here} frame"
+                                     + ("" if on_drive == here else " (beda!)"))
+                        for folder, (d, m) in sorted(counts.items()):
+                            if d != m:
+                                lines.append(f"  \u2022 {folder}: Drive {d}, mesin {m}")
+                    for dup in (r.get("duplicates") or [])[:3]:
+                        lines.append(f"  \u2022 {dup}")
                     if r.get("stopped"):
                         lines.append(f"  \u2022 Berhenti: {r['stopped']}")
                     elif not r["folders"]:
