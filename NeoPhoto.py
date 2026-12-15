@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.15"
+APP_VERSION = "2026.12.16"
 
 
 # --- CONFIG ---
@@ -405,6 +405,11 @@ _FALLBACK_DEFAULTS = {
     # saved on every order in the online database (orders.machine, orders.outlet).
     "booth_name": "NEO-01",
     "outlet": "",
+    # Backup website (another domain, same app): the booth moves there by itself while
+    # the main site is down. Several separated by commas.
+    "website": {
+        "backup_url": "",
+    },
     # Customer contact form after payment, before the photos.
     # required: any of "name", "phone", "email", "instagram".
     # Leaving the app: tap the top-left corner 3x (or press Esc), then this password.
@@ -603,6 +608,8 @@ SETTINGS_SPEC = [
     ("Mesin", [
         ("booth_name", "Nama / nomor mesin", "text", None),
         ("outlet", "Outlet", "text", None),
+        ("website.backup_url", "URL website cadangan (dipakai otomatis kalau website utama mati)",
+         "text", None),
         ("admin.exit_password", "Password admin / karyawan (kosong = tanpa password)", "text", None),
         ("admin.super_password", "Password superadmin (kosong = password admin bisa semua)", "text", None),
     ]),
@@ -1472,6 +1479,21 @@ SESSIONS_API_KEY = "test"
 # /booth/session, /booth/promo from server/laravel). When set, SESSIONS_URL is
 # not used. SESSIONS_API_KEY must equal BOOTH_API_KEY in the site's .env.
 BOOTH_SITE_URL = "https://neophotoindonesia.my.id"
+# Backup site on another domain (e.g. behind Cloudflare), same Laravel app and the same
+# BOOTH_API_KEY: used by itself while the main site can't be reached. Can also be set
+# without a new exe: Setting > "URL website cadangan" (config website.backup_url).
+BOOTH_SITE_URL_BACKUP = ""
+
+
+def _site_urls():
+    """Main site first, then the backup site(s), without repeats."""
+    cfg = (CONFIG.get("website", {}) or {}) if isinstance(CONFIG, dict) else {}
+    out = []
+    for u in [BOOTH_SITE_URL, BOOTH_SITE_URL_BACKUP] + str(cfg.get("backup_url", "") or "").split(","):
+        u = _site_url(u)
+        if u and u not in out:
+            out.append(u)
+    return out
 
 
 def _site_url(url):
@@ -3836,12 +3858,14 @@ class MainWindow(QMainWindow):
         if BOOTH_SITE_URL:
             try:
                 import web_bridge
+                sites = _site_urls()
                 self.web_bridge = web_bridge.WebBridge(
-                    _site_url(BOOTH_SITE_URL) + "/booth/bridge", SESSIONS_API_KEY,
-                    BASE_DIR / "webdata", self)
+                    [u + "/booth/bridge" for u in sites], SESSIONS_API_KEY,
+                    BASE_DIR / "webdata", self, on_site_change=self._site_changed)
                 global _bridge_flush
                 _bridge_flush = self._flush_sessions_bridge
-                LOG.info(f"[WEB] using hidden browser for {BOOTH_SITE_URL}")
+                LOG.info(f"[WEB] using hidden browser for {sites[0]}"
+                         + (f" (cadangan: {', '.join(sites[1:])})" if len(sites) > 1 else ""))
             except Exception as e:
                 LOG.error(f"[WEB] hidden browser unavailable ({e}); website calls disabled. "
                           f"Install PyQtWebEngine and rebuild.")
@@ -3944,10 +3968,23 @@ class MainWindow(QMainWindow):
                                  if self._last_session_done else None),
         }
 
+    def _active_site(self):
+        """The website in use now: the main one, or the backup while the main is down."""
+        bridge = getattr(self, "web_bridge", None)
+        return bridge.site if bridge is not None else _site_url(BOOTH_SITE_URL)
+
+    def _site_changed(self, site):
+        LOG.warning(f"[WEB] website aktif sekarang: {site}")
+
     def _send_heartbeat(self):
         """Every minute: tell the website this booth is running (dashboard "Kondisi mesin")."""
         if getattr(self, "web_bridge", None) is None or self._hb_pending or getattr(self, "_shut_down", False):
             return
+        # On the backup site for 10 minutes and nobody at the booth: try the main site again.
+        bridge = self.web_bridge
+        if (bridge.on_backup() and time.time() - bridge.switched_at > 600
+                and self._machine_state()[0] == "idle"):
+            bridge.try_primary()
         if not str(CONFIG.get("booth_name", "") or "").strip():
             return
         try:
@@ -8024,7 +8061,7 @@ class MainWindow(QMainWindow):
         import secrets
         self._remote_close()
         key = secrets.token_urlsafe(24)
-        r = {"key": key, "url": _site_url(BOOTH_SITE_URL) + "/r/" + key, "ack": 0, "queue": [],
+        r = {"key": key, "url": self._active_site() + "/r/" + key, "ack": 0, "queue": [],
              "busy": False, "waiting": False, "done": False, "auto": False,
              "last": time.monotonic(), "phone": False, "lost": False}
         self.__dict__["_remote_state"] = r
@@ -10308,7 +10345,7 @@ class MainWindow(QMainWindow):
         share_url = share_item = None
         if folder_id and _softfile_page_on() and getattr(self, "web_bridge", None) is not None:
             code = _softfile_code()
-            share_url = f"{_site_url(BOOTH_SITE_URL)}/s/{code}"
+            share_url = f"{self._active_site()}/s/{code}"
             share_item = {"code": code, "folder_id": folder_id, "session_id": self._session_id,
                           "booth_name": str(CONFIG.get("booth_name", "") or "").strip(),
                           "outlet": str(CONFIG.get("outlet", "") or "").strip(),
