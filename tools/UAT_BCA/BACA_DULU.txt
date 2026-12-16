@@ -1,0 +1,36 @@
+UAT QRIS BCA - TANPA FOLDER PHOTOBOOTH
+======================================
+
+Isi folder ini:
+  bca_sit.py          script UAT (generate, inquiry, refund ke BCA)
+  cek_bca_website.py  cek apakah BCA bisa menghubungi website (notif)
+  UAT_BCA.bat         jalankan UAT: tarik file Excel BCA ke sini
+  CEK_WEBSITE.bat     jalankan cek website
+  kunci_bca.txt       (dibuat otomatis) Client ID, Client Secret, dll
+  private_key.pem     (taruh sendiri) private key yang public key-nya dikasih ke BCA
+  hasil\              (dibuat otomatis) Excel hasil, log, gambar QR
+
+SEKALI SAJA
+1. Pasang Python dari python.org. Waktu install CENTANG "Add python.exe to PATH".
+2. Isi kunci, pilih salah satu:
+   a. Punya NeoPhoto.py yang sudah ada kuncinya: buka cmd di folder ini, ketik
+        py bca_sit.py --dari-neophoto "C:\lokasi\NeoPhoto.py"
+      kunci_bca.txt dan private_key.pem langsung jadi. NeoPhoto.py tidak perlu
+      disalin ke sini.
+   b. Manual: klik dua kali UAT_BCA.bat, Notepad terbuka, isi CLIENT_ID dan
+      CLIENT_SECRET, simpan. Simpan private key sebagai private_key.pem di folder ini.
+
+JALANKAN UAT
+1. Kabari grup WA BCA dulu: akan ada QR A dan QR B untuk dibayar, QR C jangan
+   dibayar (dicoba bayar 90 menit kemudian untuk No 26).
+2. Tarik file Excel skenario BCA ke UAT_BCA.bat.
+3. Kirim hasil\bca_sit_qr_A.png dan hasil\bca_sit_qr_B.png ke grup WA, minta dibayar.
+   Jendela hitam JANGAN ditutup (menunggu sampai 2 jam).
+4. Selesai: lihat "xx/yy sesuai harapan" dan "Masih terbuka" (perintah lanjutan
+   tinggal disalin ke cmd di folder ini).
+5. Kirim SIT_hasil_*.xlsx paling baru + bca_sit_*.log dari folder hasil ke BCA.
+
+KEAMANAN
+- kunci_bca.txt dan private_key.pem = kunci rahasia. Jangan dikirim ke siapa pun,
+  jangan di-upload, hapus folder ini dari PC kantor kalau UAT sudah selesai.
+- Log dan Excel hasil sudah disamarkan (token, Client ID, Client Secret dipotong).

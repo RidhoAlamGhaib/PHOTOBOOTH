@@ -15,4 +15,6 @@ frames/.drive_sync.json
 *.pem
 logs/
 tools/bca_key/
-neophoto_lama.py
+neophoto_lama.pykunci_bca.txt
+tools/hasil/
+tools/UAT_BCA/hasil/

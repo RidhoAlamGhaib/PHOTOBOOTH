@@ -26,6 +26,11 @@ Three QRs are made, each with its own amount (logs\\bca_sit_qr_A/B/C.png):
     py tools\\bca_sit.py refund --do full --xlsx ...     (after BCA paid QR B)
         No 31: refund QR B in full, then No 22: inquiry shows it refunded.
 
+Without the PHOTOBOOTH source (folder UAT_BCA): put this file in a folder with
+kunci_bca.txt (made on the first run, fill it in) and the private key file; results
+go to the subfolder "hasil". Or copy the keys of a NeoPhoto.py once with:
+    py bca_sit.py --dari-neophoto C:\\path\\NeoPhoto.py
+
 Each run adds to the Excel given with --xlsx (the first time: BCA's file, then the
 result file it wrote), so all steps end in one file to send to BCA. The full exchange
 is also written to logs\\bca_sit_<time>.log. Not covered here: No 20, 21, 23, 27, 30
@@ -45,16 +50,93 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bca_test import bca_settings  # noqa: E402  (same folder)
-
-ROOT = Path(__file__).resolve().parent.parent
-LOGS = ROOT / "logs"
+HERE = Path(__file__).resolve().parent
+KUNCI = HERE / "kunci_bca.txt"
+# Standalone (folder UAT_BCA: this file + kunci_bca.txt + the private key file, no
+# PHOTOBOOTH source) or inside PHOTOBOOTH\tools (keys from NeoPhoto.py).
+STANDALONE = KUNCI.exists() or not (HERE.parent / "NeoPhoto.py").exists()
+LOGS = HERE / "hasil" if STANDALONE else HERE.parent / "logs"
+LOGDIR = "hasil" if STANDALONE else "logs"
+CMD = "py bca_sit.py" if STANDALONE else "py tools\\bca_sit.py"
 STATE = LOGS / "bca_sit_state.json"
 WIB = datetime.timezone(datetime.timedelta(hours=7))
 STAMP = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
-S = bca_settings()
+KUNCI_CONTOH = """# Kunci BCA untuk UAT. Isi setelah tanda =, tanpa tanda kutip.
+CLIENT_ID=
+CLIENT_SECRET=
+PARTNER_ID=0062
+CHANNEL_ID=95251
+MERCHANT_ID=004096097
+TERMINAL_ID=A1AAY811
+SERVER=https://devapi.klikbca.com
+# File private key (yang public key-nya diberikan ke BCA), satu folder dengan file ini.
+PRIVATE_KEY_FILE=private_key.pem
+"""
+
+
+def settings_from_neophoto(path):
+    """BCA_* constants of a NeoPhoto.py (read, never run)."""
+    import ast
+    out = {}
+    for node in ast.parse(Path(path).read_text(encoding="utf-8-sig")).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name.startswith("BCA_"):
+                try:
+                    out[name] = ast.literal_eval(node.value)
+                except ValueError:
+                    pass
+    return out
+
+
+def settings_from_kunci():
+    if not KUNCI.exists():
+        KUNCI.write_text(KUNCI_CONTOH, encoding="utf-8")
+        sys.exit(f"File {KUNCI.name} baru dibuat di {HERE}. Isi Client ID, Client Secret, dll, "
+                 f"taruh file private key di folder yang sama, lalu jalankan lagi.")
+    kv = {}
+    for line in KUNCI.read_text(encoding="utf-8-sig").splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            kv[k.strip().upper()] = v.strip().strip('"').strip("'")
+    pem = ""
+    if kv.get("PRIVATE_KEY_FILE"):
+        f = Path(kv["PRIVATE_KEY_FILE"])
+        f = f if f.is_absolute() else HERE / f
+        if not f.exists():
+            sys.exit(f"File private key tidak ada: {f}")
+        pem = f.read_text(encoding="utf-8-sig")
+    return {"BCA_CLIENT_ID": kv.get("CLIENT_ID", ""), "BCA_CLIENT_SECRET": kv.get("CLIENT_SECRET", ""),
+            "BCA_PARTNER_ID": kv.get("PARTNER_ID", ""), "BCA_CHANNEL_ID": kv.get("CHANNEL_ID") or "95251",
+            "BCA_MERCHANT_ID": kv.get("MERCHANT_ID", ""), "BCA_TERMINAL_ID": kv.get("TERMINAL_ID", ""),
+            "BCA_BASE_URL": kv.get("SERVER") or "https://devapi.klikbca.com", "BCA_PRIVATE_KEY_PEM": pem}
+
+
+def kunci_from_neophoto(path):
+    """--dari-neophoto: write kunci_bca.txt + private_key.pem from the keys in a NeoPhoto.py."""
+    s = settings_from_neophoto(path)
+    if not (s.get("BCA_CLIENT_ID") and s.get("BCA_PRIVATE_KEY_PEM", "").strip()):
+        sys.exit("Kunci BCA di NeoPhoto.py itu kosong.")
+    (HERE / "private_key.pem").write_text(s["BCA_PRIVATE_KEY_PEM"].strip() + "\n", encoding="utf-8")
+    text = KUNCI_CONTOH
+    for key, name in [("CLIENT_ID", "BCA_CLIENT_ID"), ("CLIENT_SECRET", "BCA_CLIENT_SECRET"),
+                      ("PARTNER_ID", "BCA_PARTNER_ID"), ("CHANNEL_ID", "BCA_CHANNEL_ID"),
+                      ("MERCHANT_ID", "BCA_MERCHANT_ID"), ("TERMINAL_ID", "BCA_TERMINAL_ID")]:
+        if s.get(name):
+            text = "\n".join(f"{key}={s[name]}" if ln.startswith(key + "=") else ln for ln in text.split("\n"))
+    KUNCI.write_text(text, encoding="utf-8")
+    print(f"Kunci disalin ke {KUNCI} dan {HERE / 'private_key.pem'} (isinya tidak ditampilkan).")
+    sys.exit(0)
+
+
+if "--dari-neophoto" in sys.argv:
+    i = sys.argv.index("--dari-neophoto")
+    if i + 1 >= len(sys.argv):
+        sys.exit("Pakai: py bca_sit.py --dari-neophoto <path NeoPhoto.py>")
+    kunci_from_neophoto(sys.argv[i + 1])
+
+S = settings_from_kunci() if STANDALONE else settings_from_neophoto(HERE.parent / "NeoPhoto.py")
 BASE = (S.get("BCA_BASE_URL") or (S.get("BCA_PRODUCTION_URL") if S.get("BCA_IS_PRODUCTION")
                                   else S.get("BCA_SANDBOX_URL"))).rstrip("/")
 CID, SECRET, PEM = S.get("BCA_CLIENT_ID", ""), S.get("BCA_CLIENT_SECRET", ""), S.get("BCA_PRIVATE_KEY_PEM", "")
@@ -311,7 +393,7 @@ def run_generate(tok):
     if state.get("c"):
         at = datetime.datetime.fromtimestamp(state["c"]["made"] + 90 * 60)
         print(f"\n  QR C (No 26): minta tim BCA coba bayar SETELAH jam {at:%H:%M} (harus gagal), "
-              f"lalu jalankan: py tools\\bca_sit.py inquiry --qr c --xlsx <file hasil>")
+              f"lalu jalankan: {CMD} inquiry --qr c --xlsx <file hasil>")
 
 
 def remember_paid(key, out):
@@ -397,7 +479,7 @@ def wait_paid(minutes, keys=("a", "b")):
         return set()
     print(f"\nMenunggu tim BCA membayar (maks {minutes} menit). Kirim gambar ini ke grup WA BCA:")
     for k in keys:
-        print(f"  logs\\bca_sit_qr_{k.upper()}.png  {QRS[k][0]} {rupiah(state[k]['amount'])}")
+        print(f"  {LOGDIR}\\bca_sit_qr_{k.upper()}.png  {QRS[k][0]} {rupiah(state[k]['amount'])}")
     print("  (QR C jangan dibayar sekarang.)  Ctrl+C untuk berhenti.")
     end = time.time() + minutes * 60
     tok, tok_at = token(), time.time()
@@ -639,14 +721,14 @@ def todo(xlsx):
     left = []
     qa, qb, qc = (state.get(k) or {} for k in "abc")
     if qa and not qa.get("paidTime"):
-        left.append(f"QR A belum dibayar BCA -> setelah dibayar: py tools\\bca_sit.py inquiry {f}\n"
+        left.append(f"QR A belum dibayar BCA -> setelah dibayar: {CMD} inquiry {f}\n"
                     f"      lalu: refund {f}   lalu: refund --do partial {f}")
     if qb and not qb.get("paidTime"):
-        left.append(f"QR B belum dibayar BCA -> setelah dibayar: py tools\\bca_sit.py refund --do full {f}")
+        left.append(f"QR B belum dibayar BCA -> setelah dibayar: {CMD} refund --do full {f}")
     if qc and not qc.get("done"):
         at = datetime.datetime.fromtimestamp(qc.get("made", time.time()) + 90 * 60)
         left.append(f"QR C (No 26): BCA coba bayar setelah jam {at:%H:%M} (harus gagal), lalu:\n"
-                    f"      py tools\\bca_sit.py inquiry --qr c {f}")
+                    f"      {CMD} inquiry --qr c {f}")
     left.append("No 28 (notif): isi dari server website (lihat panduan), bukan dari script ini")
     print("\nMasih terbuka:")
     for item in left:
