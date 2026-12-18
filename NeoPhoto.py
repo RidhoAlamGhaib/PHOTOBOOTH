@@ -714,7 +714,7 @@ def _load_gdrive_config():
 #   - Internet at the booth (status is polled; no webhook/server needed)
 # The Server Key is a secret: anyone who has it can charge/cancel on your account.
 PAYMENT_ENABLED         = True
-MIDTRANS_SERVER_KEY     = ""        # fill in on the booth PC before building the exe
+MIDTRANS_SERVER_KEY     = "Mid-server-jVVTZF1E1sM~1OP.dHdStWqp"        # fill in on the booth PC before building the exe
 MIDTRANS_IS_PRODUCTION  = True      # production key (Mid-server-...)
 MIDTRANS_MERCHANT_ID    = "G265312901"
 QRIS_ACQUIRER           = "gopay"
@@ -1153,7 +1153,7 @@ class SplitQrisClient:
         self._by_order = {}
         self._current = None
         live = [c.PROVIDER for c in (self.bca, self.midtrans) if not c.mock]
-        LOG.info(f"[QRIS] BCA + Midtrans: Midtrans {self.share:g}% of payments; "
+        LOG.info(f"[QRIS] BCA + Midtrans: Midtrans {self.share:g}; "
                  f"live: {', '.join(live) or 'none (demo QR)'}")
 
     @property

@@ -140,7 +140,7 @@
     "super_password": ""
   },
   "customer_form": {
-    "enabled": true,
+    "enabled": false,
     "required": [
       "name",
       "phone"

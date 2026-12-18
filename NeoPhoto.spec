@@ -1,16 +1,21 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_dynamic_libs
 
-datas = [('EDSDK/Dll', 'EDSDK/Dll')]
+datas = [('EDSDK/Dll', 'EDSDK/Dll'), ('stickers', 'stickers'), ('foto_bareng', 'foto_bareng'), ('models', 'models')]
+binaries = []
+datas += collect_data_files('mediapipe')
 datas += collect_data_files('googleapiclient')
+datas += collect_data_files('certifi')
+binaries += collect_dynamic_libs('mediapipe')
 
 
 a = Analysis(
     ['NeoPhoto.py'],
     pathex=[],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
-    hiddenimports=['canon_edsdk', 'effects', 'dnp_status', 'win32print', 'win32ui', 'win32con'],
+    hiddenimports=['canon_edsdk', 'effects', 'stickers', 'fotobareng', 'remote_sync', 'guide', 'PyQt5.QtSvg', 'beauty', 'looks', 'dnp_status', 'web_bridge', 'PyQt5.QtWebEngineWidgets', 'win32print', 'win32ui', 'win32con', 'qrcode', 'truststore', 'certifi', 'google.oauth2.credentials', 'google_auth_oauthlib.flow', 'google.auth.transport.requests', 'googleapiclient.discovery', 'googleapiclient.http', 'mediapipe'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
