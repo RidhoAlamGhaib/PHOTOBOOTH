@@ -44,7 +44,11 @@ cuma yang baru):
 - download PNG baru atau yang isinya berubah ke `frames\<nama sub-folder>\`,
 - menghapus PNG di folder itu yang tidak ada di Drive (sudah dihapus, ganti nama, salinan manual),
 - **tidak menyentuh** folder di `frames\` yang tidak ada di Drive,
-- melewati file bukan `.png` dan folder di dalam sub-folder (disebut di popup / log).
+- **isi file yang dicek, bukan namanya**: semua file di-download lalu dicek tanda PNG-nya.
+  File tanpa `.png` di nama (mis. salinan Drive "Salinan X") disimpan sebagai `X.png`. File yang
+  isinya bukan PNG (JPG, PDF, …) dibuang dan disebut jenisnya; dicoba lagi hanya kalau file di
+  Drive berubah,
+- melewati file Google Docs/Sheets dan folder di dalam sub-folder (disebut di popup / log).
 
 **Frame baru baru muncul kalau ada paket yang memakai foldernya.** Folder frame tiap paket
 diatur di Menu Admin → Atur Produk → *Folder frame*. Popup "Update Frame & Produk" menulis tiap
@@ -182,7 +186,7 @@ tiap 10 menit booth mencoba website utama lagi.
 | `[FRAMES] added lebaran/1.png` | frame baru dari Drive |
 | `[FRAMES] paket 101 'Standar 2 Lembar': frames/101, 24 frame` | folder dan jumlah frame tiap paket |
 | `[FRAMES] folder tidak dipakai paket: …` | frame di folder itu tidak muncul di mesin: atur di Atur Produk |
-| `[FRAMES] NEWSPAPER/koran.jpg (bukan .png, dilewati)` | hanya PNG yang dipakai |
+| `[FRAMES] 101/X.png: isinya bukan PNG (JPG): simpan ulang sebagai PNG` | file di Drive bukan PNG beneran |
 | `[REMOTE] Frame: … \| Produk: … \| …` | ringkasan tiap cek |
 | `[PRODUCTS] shared list saved (N product(s))` | "Simpan ke semua mesin" berhasil |
 | `[UPDATE] 2026.12.2 -> 2026.12.3: restarting` | update dipasang |
