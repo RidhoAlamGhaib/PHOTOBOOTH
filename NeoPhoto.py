@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.19"
+APP_VERSION = "2026.12.20"
 
 
 # --- CONFIG ---
@@ -11399,7 +11399,7 @@ class MainWindow(QMainWindow):
                     elif not r["folders"]:
                         # Google answers an empty list (no error) for a folder that isn't public.
                         if r.get("loose_png"):
-                            hint = (f"{r['loose_png']} PNG ada langsung di folder utama: pindahkan ke "
+                            hint = (f"{r['loose_png']} file ada langsung di folder utama: pindahkan ke "
                                     f"sub-folder per paket (mis. 101/nama.png)")
                         elif r.get("listed"):
                             hint = "folder ini tidak punya sub-folder frame (mis. 101/nama.png)"

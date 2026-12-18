@@ -24,6 +24,7 @@ LOG = logging.getLogger("remote")
 DRIVE_API = "https://www.googleapis.com/drive/v3/files"
 FOLDER_MIME = "application/vnd.google-apps.folder"
 SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
+GOOGLE_NATIVE = "application/vnd.google-apps."     # Docs, Sheets, ...: no file content
 MANIFEST_NAME = ".drive_sync.json"
 _SAFE_NAME = re.compile(r"^[^\\/:*?\"<>|\x00-\x1f]{1,120}$")
 
@@ -156,6 +157,25 @@ def _is_png(path):
         return False
 
 
+def _file_kind(path):
+    """What a downloaded file really is, from its first bytes."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+    except OSError:
+        return "tidak terbaca"
+    for sig, kind in ((b"\xff\xd8\xff", "JPG"), (b"GIF8", "GIF"), (b"%PDF", "PDF"), (b"PK", "ZIP"),
+                      (b"8BPS", "PSD Photoshop"), (b"<", "halaman web/HTML"), (b"II*\x00", "TIFF"),
+                      (b"MM\x00*", "TIFF"), (b"BM", "BMP")):
+        if head.startswith(sig):
+            return kind
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "WEBP"
+    if head[4:12] in (b"ftypheic", b"ftypheix", b"ftypmif1", b"ftypavif"):
+        return "HEIC/AVIF"
+    return "jenis lain"
+
+
 def _list(folder_id, api_key):
     try:
         return list_public_folder(folder_id, api_key)
@@ -202,7 +222,7 @@ def sync_frames(folder_id, api_key, frames_root):
         top = _list(folder_id, api_key)
         res["listed"] = len(top)
         res["loose_png"] = sum(1 for f in top if f.get("mimeType") != FOLDER_MIME
-                               and (f.get("name") or "").lower().endswith(".png"))
+                               and not (f.get("mimeType") or "").startswith(GOOGLE_NATIVE))
         LOG.info(f"[FRAMES] folder {folder_id}: {len(top)} item; sub-folder: "
                  + (", ".join(f.get("name") or "?" for f in top if f.get("mimeType") == FOLDER_MIME)
                     or "-")
@@ -228,29 +248,33 @@ def sync_frames(folder_id, api_key, frames_root):
                     res["skipped"].append(f"{name}/{fname}/ (folder di dalam folder, isinya tidak dibaca: "
                                           f"pindahkan PNG-nya langsung ke {name}/)")
                     continue
-                if not fname.lower().endswith(".png"):
-                    res["skipped"].append(f"{name}/{fname} (bukan .png, dilewati)")
+                if (f.get("mimeType") or "").startswith(GOOGLE_NATIVE):
+                    res["skipped"].append(f"{name}/{fname} (file Google Docs/Sheets/dll, bukan gambar)")
                     continue
-                if not _SAFE_NAME.match(fname):
+                # The name does not decide: every file is downloaded and its content checked
+                # (PNG signature). One without ".png" in its name is saved as <name>.png.
+                local = fname if fname.lower().endswith(".png") else fname + ".png"
+                if not _SAFE_NAME.match(local):
                     res["errors"].append(f"nama file tidak valid: {name}/{fname!r}")
                     continue
-                key = fname.lower()
+                key = local.lower()
                 if key in files:
-                    keep = max(files[key], f, key=lambda x: x.get("modifiedTime") or "")
-                    res["duplicates"].append(f"{name}/{fname} (nama dobel, dipakai yang terbaru)")
-                    files[key] = keep
+                    keep = max(files[key][1], f, key=lambda x: x.get("modifiedTime") or "")
+                    res["duplicates"].append(f"{name}/{local} (nama dobel, dipakai yang terbaru)")
+                    files[key] = (local, keep)
                 else:
-                    files[key] = f
-            res["counts"][name] = [len(files), 0]
-            for f in sorted(files.values(), key=lambda x: (x.get("name") or "").lower()):
-                fname = f["name"].strip()
-                rel = f"{name}/{fname}"
+                    files[key] = (local, f)
+            res["counts"][name] = [0, 0]
+            for local, f in sorted(files.values(), key=lambda x: x[0].lower()):
+                rel = f"{name}/{local}"
                 seen.add(rel)
-                dest = frames_root / name / fname
+                dest = frames_root / name / local
                 md5 = f.get("md5Checksum") or ""
                 mark = md5 or f.get("id")
                 if manifest.get(rel) == "bad:" + mark:
+                    res["skipped"].append(f"{rel} (isinya bukan PNG, dicek ulang kalau filenya berubah)")
                     continue                              # not a PNG; again only when it changes
+                res["counts"][name][0] += 1
                 try:
                     same = dest.exists() and (_md5_file(dest) == md5 if md5 else manifest.get(rel) == mark)
                 except OSError:
@@ -268,9 +292,11 @@ def sync_frames(folder_id, api_key, frames_root):
                     download_public_file(f["id"], api_key, dest)
                     refused_in_row = 0
                     if not _is_png(dest):
+                        kind = _file_kind(dest)
                         dest.unlink(missing_ok=True)
                         manifest[rel] = "bad:" + mark
-                        raise ValueError("bukan file PNG")
+                        res["counts"][name][0] -= 1
+                        raise ValueError(f"isinya bukan PNG ({kind}): simpan ulang sebagai PNG")
                     manifest[rel] = mark
                     res["updated" if existed else "added"] += 1
                     res["changed"].append(rel)
