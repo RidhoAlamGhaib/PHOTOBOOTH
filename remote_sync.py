@@ -181,7 +181,8 @@ def sync_frames(folder_id, api_key, frames_root):
     put there by hand or from git) are removed after a complete run. Folders that are
     not on Drive are left alone, except the ones synced earlier and now gone.
     Returns {"added", "updated", "removed": n, "folders": [...], "counts":
-    {folder: [on Drive, on this PC]}, "duplicates": [...], "errors": [...],
+    {folder: [on Drive, on this PC]}, "duplicates": [...], "errors": [...], "skipped":
+    [non-PNG files and folders inside a frame folder, which are not read],
     "stopped": "" or why it stopped early, "listed", "loose_png"}. Stops at once when
     the PC is offline, and after 5 refusals in a row (Google limiting downloads)."""
     frames_root = Path(frames_root)
@@ -192,7 +193,7 @@ def sync_frames(folder_id, api_key, frames_root):
     except Exception:
         manifest = {}
     res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "counts": {}, "duplicates": [],
-           "errors": [], "stopped": "", "listed": 0, "loose_png": 0}
+           "errors": [], "stopped": "", "listed": 0, "loose_png": 0, "skipped": []}
     seen = set()            # "folder/file.png" on Drive
     drive_folders = set()
     refused_in_row = 0
@@ -222,7 +223,12 @@ def sync_frames(folder_id, api_key, frames_root):
             files = {}
             for f in _list(sub["id"], api_key):
                 fname = (f.get("name") or "").strip()
-                if f.get("mimeType") == FOLDER_MIME or not fname.lower().endswith(".png"):
+                if f.get("mimeType") == FOLDER_MIME:
+                    res["skipped"].append(f"{name}/{fname}/ (folder di dalam folder, isinya tidak dibaca: "
+                                          f"pindahkan PNG-nya langsung ke {name}/)")
+                    continue
+                if not fname.lower().endswith(".png"):
+                    res["skipped"].append(f"{name}/{fname} (bukan .png, dilewati)")
                     continue
                 if not _SAFE_NAME.match(fname):
                     res["errors"].append(f"nama file tidak valid: {name}/{fname!r}")
@@ -304,6 +310,10 @@ def sync_frames(folder_id, api_key, frames_root):
         counts[1] = len(list(local.glob("*.png"))) if local.is_dir() else 0
         if counts[0] != counts[1]:
             LOG.warning(f"[FRAMES] {folder}: Drive {counts[0]} frame, mesin {counts[1]}")
+        else:
+            LOG.info(f"[FRAMES] {folder}: {counts[0]} frame")
+    for item in res["skipped"]:
+        LOG.warning(f"[FRAMES] {item}")
     for d in res["duplicates"]:
         LOG.warning(f"[FRAMES] {d}")
     tmp = man_path.with_suffix(".tmp")

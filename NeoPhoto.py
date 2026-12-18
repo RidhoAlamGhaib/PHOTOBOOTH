@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.17"
+APP_VERSION = "2026.12.18"
 
 
 # --- CONFIG ---
@@ -1431,6 +1431,29 @@ def sold_at_booth(p):
     if v is None or v == "":
         return "bigroom" not in str(p.get("name", "")).lower().replace(" ", "")
     return str(v) not in ("0", "false", "False")
+
+
+def frame_product_check(products, synced_folders):
+    """Lines for the "Update frame" popup: which frame folder each package on this machine
+    uses and how many frames it has, packages whose folder is empty, and folders from
+    Drive that no package uses (their frames never show up on the machine)."""
+    def norm(d):
+        return str(d or "").replace("\\", "/").strip().strip("/").lower()
+    lines, used = [], set()
+    for p in products:
+        rel = str(p.get("frame_dir") or "frames").replace("\\", "/").strip()
+        used.add(norm(rel))
+        folder = BASE_DIR / rel
+        n = len(list(folder.glob("*.png"))) if folder.is_dir() else 0
+        lines.append(f"  \u2022 {p.get('name') or p.get('id')}: {rel} ({n} frame)"
+                     + ("" if n else " - KOSONG, frame tidak akan muncul"))
+        LOG.info(f"[FRAMES] paket {p.get('id')} {p.get('name')!r}: {rel}, {n} frame")
+    unused = [f for f in synced_folders if norm("frames/" + f) not in used]
+    if unused:
+        lines.append(f"  \u2022 Folder Drive belum dipakai paket mana pun: {', '.join(unused)} "
+                     f"(Menu Admin > Atur Produk > Folder frame)")
+        LOG.warning(f"[FRAMES] folder tidak dipakai paket: {', '.join(unused)}")
+    return ([f"Paket di mesin ({len(products)}):"] + lines) if products else ["Paket di mesin: tidak ada"]
 
 
 def store_central_products(products):
@@ -11339,6 +11362,7 @@ class MainWindow(QMainWindow):
 
         def work():
             lines = []
+            synced_folders = []
             fid = str(cfg_get("remote.frames_folder_id", "") or "").strip()
             key = str(cfg_get("remote.drive_api_key", "") or "").strip()
             if fid and key:
@@ -11360,6 +11384,11 @@ class MainWindow(QMainWindow):
                                 lines.append(f"  \u2022 {folder}: Drive {d}, mesin {m}")
                     for dup in (r.get("duplicates") or [])[:3]:
                         lines.append(f"  \u2022 {dup}")
+                    for item in (r.get("skipped") or [])[:3]:
+                        lines.append(f"  \u2022 {item}")
+                    if len(r.get("skipped") or []) > 3:
+                        lines.append(f"  \u2022 \u2026 {len(r['skipped']) - 3} file lain dilewati (lihat log)")
+                    synced_folders = list(r.get("folders") or [])
                     if r.get("stopped"):
                         lines.append(f"  \u2022 Berhenti: {r['stopped']}")
                     elif not r["folders"]:
@@ -11406,6 +11435,10 @@ class MainWindow(QMainWindow):
                         lines.append(f"Aplikasi: sudah versi terbaru ({APP_VERSION})")
                 except Exception as e:
                     lines.append(f"Cek update gagal: {e}")
+            try:
+                lines += frame_product_check(load_products(), synced_folders)
+            except Exception as e:
+                LOG.warning(f"[FRAMES] cek paket gagal: {e}")
 
             def done():
                 self._drive_sync_busy = False
