@@ -185,15 +185,16 @@ def sync_frames(folder_id, api_key, frames_root):
     [non-PNG files and folders inside a frame folder, which are not read],
     "stopped": "" or why it stopped early, "listed", "loose_png"}. Stops at once when
     the PC is offline, and after 5 refusals in a row (Google limiting downloads)."""
-    frames_root = Path(frames_root)
+    frames_root = Path(frames_root).resolve()
     frames_root.mkdir(parents=True, exist_ok=True)
+    LOG.info(f"[FRAMES] disimpan di {frames_root}")
     man_path = frames_root / MANIFEST_NAME
     try:
         manifest = json.loads(man_path.read_text(encoding="utf-8"))
     except Exception:
         manifest = {}
     res = {"added": 0, "updated": 0, "removed": 0, "folders": [], "counts": {}, "duplicates": [],
-           "errors": [], "stopped": "", "listed": 0, "loose_png": 0, "skipped": []}
+           "errors": [], "stopped": "", "listed": 0, "loose_png": 0, "skipped": [], "changed": []}
     seen = set()            # "folder/file.png" on Drive
     drive_folders = set()
     refused_in_row = 0
@@ -272,7 +273,9 @@ def sync_frames(folder_id, api_key, frames_root):
                         raise ValueError("bukan file PNG")
                     manifest[rel] = mark
                     res["updated" if existed else "added"] += 1
-                    LOG.info(f"[FRAMES] {'updated' if existed else 'added'} {rel}")
+                    res["changed"].append(rel)
+                    LOG.info(f"[FRAMES] {'updated' if existed else 'added'} {rel} -> {dest} "
+                             f"({dest.stat().st_size // 1024} KB)")
                 except Offline:
                     raise
                 except Exception as e:
