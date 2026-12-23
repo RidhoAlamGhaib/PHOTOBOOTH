@@ -3935,7 +3935,7 @@ class MainWindow(QMainWindow):
         self.dnp = None
         self._start_dnp_monitor()
         # Machine status for the website dashboard (running, screen, paper left): sent
-        # when the app opens and after every print (not on a timer).
+        # when the app opens, after every print, and every 5 minutes.
         self._started_at = time.time()
         self._last_session_done = None
         self._hb_pending = False
@@ -3943,6 +3943,10 @@ class MainWindow(QMainWindow):
         self._hb_timer.setInterval(60 * 1000)
         self._hb_timer.timeout.connect(self._check_main_site)
         self._hb_timer.start()
+        self._hb_5min = QTimer(self)
+        self._hb_5min.setInterval(5 * 60 * 1000)
+        self._hb_5min.timeout.connect(self._send_heartbeat)
+        self._hb_5min.start()
         QTimer.singleShot(15000, self._send_heartbeat)
         if PRODUCTS_URL:
             self._products_timer = QTimer(self)
@@ -4045,9 +4049,9 @@ class MainWindow(QMainWindow):
             bridge.try_primary()
 
     def _send_heartbeat(self, attempt=1):
-        """When the app opens and after every print: tell the website how this booth is
-        (dashboard "Kondisi mesin": screen, paper left = printer + err.count, printer).
-        A failed send is tried again 1 and 2 minutes later."""
+        """When the app opens, after every print and every 5 minutes: tell the website how
+        this booth is (dashboard "Kondisi mesin": screen, paper left = printer + err.count,
+        printer). A failed send is tried again 1 and 2 minutes later."""
         if getattr(self, "web_bridge", None) is None or self._hb_pending or getattr(self, "_shut_down", False):
             return
         if not str(CONFIG.get("booth_name", "") or "").strip():
