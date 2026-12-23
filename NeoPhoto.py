@@ -416,8 +416,8 @@ _FALLBACK_DEFAULTS = {
     # there, or the session saved there while the main site was down). Those sessions
     # are not in the central database. The paper count shown on the machine (home
     # screen, admin stats) and on the dashboard = printer's count + err.count; checks
-    # (enough paper, empty) use the printer's own count. Counted up by the app; set it
-    # back to 0 by hand when a new roll goes in.
+    # (enough paper, empty) use the printer's own count. Counted up by the app, and set
+    # back to 0 by itself when a new roll goes in (the printer's count goes up).
     "err": {
         "count": 0,
     },
@@ -4106,6 +4106,7 @@ class MainWindow(QMainWindow):
         if snap and snap["available"]:
             left, code = snap["remaining"], snap["status"]
             total = snap["initial"]
+            self._check_new_roll(left)
             shown = self._paper_shown(left)       # display only; checks use the printer's count
             count = (f"{shown}/{total}" if (shown is not None and total) else
                      (str(shown) if shown is not None else "?"))
@@ -4132,6 +4133,38 @@ class MainWindow(QMainWindow):
         else:
             self.media_label.hide()
         self.btn_start.setEnabled(not blocked)
+
+    PAPER_ROLL_FILE = BASE_DIR / "paper_roll.json"     # last sheet count seen (survives restarts)
+
+    def _check_new_roll(self, left):
+        """A new roll (the printer's count went UP by 10 or more since last seen, also
+        across restarts): err.count back to 0, its old value written in the log."""
+        if left is None or left == getattr(self, "_roll_last_left", None):
+            return
+        last = getattr(self, "_roll_last_left", None)
+        if last is None:
+            try:
+                last = json.loads(self.PAPER_ROLL_FILE.read_text(encoding="utf-8")).get("last_left")
+            except Exception:
+                last = None
+        self._roll_last_left = left
+        try:
+            self.PAPER_ROLL_FILE.write_text(json.dumps({"last_left": left}), encoding="utf-8")
+        except Exception as e:
+            LOG.warning(f"[ERR] {self.PAPER_ROLL_FILE.name} not saved: {e}")
+        try:
+            last = int(last) if last is not None else None
+        except (TypeError, ValueError):
+            last = None
+        if last is not None and left >= last + 10:
+            n = self._err_count()
+            LOG.warning(f"[ERR] new paper roll ({last} -> {left} sheets in the printer): "
+                        f"err.count {n} -> 0")
+            if n:
+                try:
+                    save_config_values({"err.count": 0})
+                except Exception as e:
+                    LOG.error(f"[ERR] err.count not reset: {e}")
 
     def _err_count(self):
         try:
