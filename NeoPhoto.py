@@ -414,8 +414,10 @@ _FALLBACK_DEFAULTS = {
     },
     # Sheets printed for sessions that went through the backup website (code found only
     # there, or the session saved there while the main site was down). Those sessions
-    # are not in the central database, so: paper used = sheets in the central database
-    # + err.count. Counted up by the app; reset it by hand after counting the paper.
+    # are not in the central database. The paper count shown on the machine (home
+    # screen, admin stats) and on the dashboard = printer's count + err.count; checks
+    # (enough paper, empty) use the printer's own count. Counted up by the app; set it
+    # back to 0 by hand when a new roll goes in.
     "err": {
         "count": 0,
     },
@@ -4006,6 +4008,7 @@ class MainWindow(QMainWindow):
             printer, printer_ok = str(snap["error"])[:120], False
         elif not ((CONFIG.get("printing", {}) or {}).get("enabled", True)):
             printer = "cetak dimatikan"
+        err = self._err_count()
         try:
             disk = round(shutil.disk_usage(str(BASE_DIR)).free / 1e9, 1)
         except OSError:
@@ -4015,7 +4018,10 @@ class MainWindow(QMainWindow):
             "outlet": str(CONFIG.get("outlet", "") or ""),
             "version": APP_VERSION,
             "state": state, "screen": screen,
-            "paper_left": left, "paper_total": total,
+            # Paper shown everywhere = printer's count + err.count (sheets of backup-site
+            # sessions, which the central database does not have); the raw count too.
+            "paper_left": self._paper_shown(left), "paper_total": total,
+            "paper_left_printer": left, "err_count": err,
             "printer": printer, "printer_ok": printer_ok,
             "disk_free_gb": disk,
             "uptime_min": int((time.time() - self._started_at) / 60),
@@ -4100,8 +4106,9 @@ class MainWindow(QMainWindow):
         if snap and snap["available"]:
             left, code = snap["remaining"], snap["status"]
             total = snap["initial"]
-            count = (f"{left}/{total}" if (left is not None and total) else
-                     (str(left) if left is not None else "?"))
+            shown = self._paper_shown(left)       # display only; checks use the printer's count
+            count = (f"{shown}/{total}" if (shown is not None and total) else
+                     (str(shown) if shown is not None else "?"))
             if code in self._DNP_BLOCKING or (left is not None and left <= 0):
                 txt = ("Kertas habis" if (left is not None and left <= 0)
                        else snap["status_text"]) + " \u2014 panggil petugas"
@@ -4126,7 +4133,20 @@ class MainWindow(QMainWindow):
             self.media_label.hide()
         self.btn_start.setEnabled(not blocked)
 
+    def _err_count(self):
+        try:
+            return max(0, int(cfg_get("err.count", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _paper_shown(self, left):
+        """Paper count shown on the machine and the dashboard: the printer's count +
+        err.count (None stays None). Decisions (enough paper? empty?) use the printer's
+        own count (_paper_left), never this."""
+        return None if left is None else left + self._err_count()
+
     def _paper_left(self):
+        """Sheets really left in the printer (for checks: enough paper, empty)."""
         snap = self.dnp.snapshot() if self.dnp else None
         if snap and snap["available"] and snap["remaining"] is not None:
             return snap["remaining"]
@@ -6436,12 +6456,13 @@ class MainWindow(QMainWindow):
 
     def _err_count_add(self, sheets, why):
         """config.json err.count += sheets: sheets printed for sessions the central
-        database does not have (they went through the backup website). Paper used =
-        sheets in the central database + err.count."""
+        database does not have (they went through the backup website). The paper count
+        shown on the machine and the dashboard is the printer's count + err.count."""
         try:
             n = int(cfg_get("err.count", 0) or 0) + max(0, int(sheets))
             save_config_values({"err.count": n})
             LOG.warning(f"[ERR] err.count +{sheets} = {n} ({why})")
+            self._refresh_media_ui()              # paper shown = printer + err.count
         except Exception as e:
             LOG.error(f"[ERR] err.count not saved (+{sheets}, {why}): {e}")
 
@@ -12167,7 +12188,7 @@ class MainWindow(QMainWindow):
         snap = self.dnp.snapshot() if self.dnp else None
         if snap and snap["available"]:
             paper = (f"PRINTER: {snap['status_text']}  \u00b7  kertas sisa "
-                     f"{snap['remaining']} / {snap['initial'] or '?'} lembar\n\n")
+                     f"{self._paper_shown(snap['remaining'])} / {snap['initial'] or '?'} lembar\n\n")
         elif snap:
             paper = f"PRINTER: status tidak terbaca ({snap['error']})\n\n"
         else:
