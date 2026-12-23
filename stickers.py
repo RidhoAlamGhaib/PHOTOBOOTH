@@ -9,7 +9,9 @@ stickers/stickers.json, which lists each sticker as one or more parts:
 anchor: "head" (above the forehead), "eyes", "cheeks" (drawn on both cheeks),
 "nose" or "mouth". width: sticker width as a share of the face width. dy / dx:
 extra shift in face widths (dy < 0 = up), along the face's own tilt. rot:
-extra tilt in degrees (optional). category: group name for the picker tabs.
+extra tilt in degrees (optional). shadow: strength of the soft shadow it casts
+(default 0.22; 0 for makeup-like stickers drawn on the skin). category: group
+name for the picker tabs.
 New stickers need no code: add the PNG and a line in stickers.json.
 
 Faces come from find_faces: YuNet boxes, eyes / nose / mouth from the MediaPipe
@@ -30,6 +32,8 @@ import numpy as np
 from effects import detect_faces
 
 LOG = logging.getLogger("stickers")
+
+DEFAULT_SHADOW = 0.22    # soft shadow under a sticker; "shadow": 0 in a part turns it off
 
 _lock = threading.Lock()
 _catalog = None          # [sticker dict], loaded once
@@ -194,15 +198,26 @@ def _placements(face, part):
     return [at(ex - vx * 0.55 * fw, ey - vy * 0.55 * fw)]
 
 
-def _paste(img, rgba, cx, cy, width, angle_deg):
-    """Alpha-blend a BGRA sticker onto img (BGR, in place), centred, scaled, rotated."""
+def _paste(img, rgba, cx, cy, width, angle_deg, shadow=0.0):
+    """Alpha-blend a BGRA sticker onto img (BGR, in place), centred, scaled, rotated.
+
+    The sticker is shrunk with area averaging first (smooth edges, no jaggies),
+    toned to the light of the photo under it, and casts a soft shadow
+    (shadow = its strength, 0 = none) down and to the right, so it sits on the
+    person instead of floating over the picture."""
     sh, sw = rgba.shape[:2]
     scale = width / float(sw)
     if scale <= 0 or width < 4:
         return
+    if scale < 1.0:
+        rgba = cv2.resize(rgba, (max(1, int(round(sw * scale))), max(1, int(round(sh * scale)))),
+                          interpolation=cv2.INTER_AREA)
+        sh, sw = rgba.shape[:2]
+        scale = width / float(sw)
+    pad = int(width * 0.06) + 2 if shadow > 0 else 0
     m = cv2.getRotationMatrix2D((sw / 2.0, sh / 2.0), -angle_deg, scale)
     cos, sin = abs(m[0, 0]), abs(m[0, 1])
-    ow, oh = int(sh * sin + sw * cos) + 2, int(sh * cos + sw * sin) + 2
+    ow, oh = int(sh * sin + sw * cos) + 2 + 2 * pad, int(sh * cos + sw * sin) + 2 + 2 * pad
     m[0, 2] += ow / 2.0 - sw / 2.0
     m[1, 2] += oh / 2.0 - sh / 2.0
     warped = cv2.warpAffine(rgba, m, (ow, oh), flags=cv2.INTER_LINEAR,
@@ -215,7 +230,18 @@ def _paste(img, rgba, cx, cy, width, angle_deg):
     piece = warped[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0]
     a = piece[:, :, 3:4].astype(np.float32) / 255.0
     dst = img[iy0:iy1, ix0:ix1].astype(np.float32)
-    img[iy0:iy1, ix0:ix1] = (piece[:, :, :3].astype(np.float32) * a + dst * (1.0 - a)).astype(np.uint8)
+    rgb = piece[:, :, :3].astype(np.float32)
+    cover = a[:, :, 0] > 0.5
+    if cover.any():
+        # a dim photo dims the sticker a little (and a bright one lifts it a bit)
+        lum = float(dst[cover].mean())
+        rgb *= min(1.08, max(0.8, (lum / 135.0) ** 0.3))
+    if shadow > 0:
+        s = cv2.GaussianBlur(warped[:, :, 3], (0, 0), max(1.0, width * 0.022))
+        off = np.float32([[1, 0, width * 0.012], [0, 1, width * 0.022]])
+        s = cv2.warpAffine(s, off, (ow, oh))[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0]
+        dst *= 1.0 - (s[:, :, None].astype(np.float32) / 255.0) * float(shadow)
+    img[iy0:iy1, ix0:ix1] = np.clip(rgb * a + dst * (1.0 - a), 0, 255).astype(np.uint8)
 
 
 def draw(img_bgr, sticker_id, faces=None):
@@ -237,8 +263,9 @@ def draw(img_bgr, sticker_id, faces=None):
             rgba = image(part["file"])
             if rgba is None:
                 continue
+            shadow = float(part.get("shadow", DEFAULT_SHADOW))
             for cx, cy, width, ang in _placements(face, part):
-                _paste(out, rgba, cx, cy, width, ang)
+                _paste(out, rgba, cx, cy, width, ang, shadow)
     return out
 
 
