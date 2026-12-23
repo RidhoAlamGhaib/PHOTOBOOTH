@@ -4008,7 +4008,6 @@ class MainWindow(QMainWindow):
             printer, printer_ok = str(snap["error"])[:120], False
         elif not ((CONFIG.get("printing", {}) or {}).get("enabled", True)):
             printer = "cetak dimatikan"
-        err = self._err_count()
         try:
             disk = round(shutil.disk_usage(str(BASE_DIR)).free / 1e9, 1)
         except OSError:
@@ -4019,9 +4018,8 @@ class MainWindow(QMainWindow):
             "version": APP_VERSION,
             "state": state, "screen": screen,
             # Paper shown everywhere = printer's count + err.count (sheets of backup-site
-            # sessions, which the central database does not have); the raw count too.
+            # sessions, which the central database does not have).
             "paper_left": self._paper_shown(left), "paper_total": total,
-            "paper_left_printer": left, "err_count": err,
             "printer": printer, "printer_ok": printer_ok,
             "disk_free_gb": disk,
             "uptime_min": int((time.time() - self._started_at) / 60),
