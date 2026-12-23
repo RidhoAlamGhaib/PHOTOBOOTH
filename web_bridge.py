@@ -13,6 +13,10 @@ page doesn't load, never gets ready, shows a 5xx / Cloudflare origin error, or a
 fails with a network or 5xx error) and the call is sent again there. try_primary()
 goes back to the main site (the booth calls it while nobody is using it).
 
+call(..., site=i) sends one call to site i only (no moving on when it is down): e.g. a
+coupon code the main site does not know is looked up on the backup site. The next call
+without site= goes back to the site in use before.
+
 All of this runs on the Qt main thread; results come back via callbacks.
 """
 
@@ -66,7 +70,10 @@ class WebBridge(QObject):
             raise RuntimeError(f"PyQtWebEngine unavailable: {_IMPORT_ERROR}")
         urls = [bridge_url] if isinstance(bridge_url, str) else list(bridge_url or [])
         self.urls = [u for i, u in enumerate(urls) if u and u not in urls[:i]]
-        self.idx = 0                      # which site is in use (0 = main)
+        self.idx = 0                      # which site the page is on (0 = main)
+        self._home = None                 # site to go back to after calls with site=
+        self._pin = None                  # site= of the call running now
+        self.last_idx = 0                 # site that answered the last finished call
         self.switched_at = 0.0
         self._tried = set()               # sites tried while getting ready this time
         self._ready_done = None
@@ -103,23 +110,35 @@ class WebBridge(QObject):
         url = self.bridge_url
         return url[:-len("/booth/bridge")] if url.endswith("/booth/bridge") else url.rsplit("/", 2)[0]
 
+    @property
+    def default_site(self):
+        """Base URL of the site calls without site= go to (links shown to customers)."""
+        i = self._home if self._home is not None else self.idx
+        url = self.urls[i]
+        return url[:-len("/booth/bridge")] if url.endswith("/booth/bridge") else url.rsplit("/", 2)[0]
+
     def on_backup(self):
-        return self.idx != 0
+        return (self._home if self._home is not None else self.idx) != 0
 
     def try_primary(self):
         """Back to the main site when nothing is waiting (it is tried on the next call
         and the bridge moves on again if it is still down)."""
-        if self.idx == 0 or self._busy or self._loading or self._queue:
+        if not self.on_backup() or self._busy or self._loading or self._queue:
             return False
         LOG.info(f"[WEB] trying the main site again: {self.urls[0]}")
+        self._home = None
         self._use(0)
         return True
 
     # ---- public -------------------------------------------------------------
-    def call(self, path, payload, callback):
+    def call(self, path, payload, callback, site=None):
         """POST payload (dict) to path (e.g. "/booth/promo") from inside the
-        bridge page. callback(status:int, data:dict|None, error:str|None)."""
-        self._queue.append((path, payload, callback, False))
+        bridge page. callback(status:int, data:dict|None, error:str|None).
+        site: index in urls to send this call to only that site (None = as usual)."""
+        if site is not None and not 0 <= int(site) < len(self.urls):
+            callback(0, None, f"no site #{site}")
+            return
+        self._queue.append((path, payload, callback, False, None if site is None else int(site)))
         self._pump()
 
     def shutdown(self):
@@ -136,12 +155,15 @@ class WebBridge(QObject):
             LOG.warning(f"[WEB] shutdown: {e}")
 
     # ---- internals ----------------------------------------------------------
-    def _use(self, idx):
+    def _use(self, idx, quiet=False):
         if idx == self.idx:
             return
         self.idx = idx
         self._ready = False
         self.switched_at = time.time()
+        if quiet:                         # one call on another site (site=), not a switch
+            LOG.info(f"[WEB] one call on {self.site}")
+            return
         LOG.warning(f"[WEB] now using {'the main site' if idx == 0 else 'backup site'}: {self.site}")
         if self.on_site_change:
             try:
@@ -176,12 +198,23 @@ class WebBridge(QObject):
         if self._busy or not self._queue:
             return
         self._busy = True
-        path, payload, cb, retried = self._queue.pop(0)
-        self._when_ready(lambda ok, why: self._run(path, payload, cb, retried) if ok
+        path, payload, cb, retried, pin = self._queue.pop(0)
+        if pin is not None:
+            if pin != self.idx:
+                if self._home is None:
+                    self._home = self.idx
+                self._use(pin, quiet=True)
+        elif self._home is not None:          # back to the site in use before site= calls
+            home, self._home = self._home, None
+            self._use(home, quiet=True)
+        self._pin = pin
+        self._when_ready(lambda ok, why: self._run(path, payload, cb, retried, pin) if ok
                          else self._finish(cb, 0, None, why))
 
     def _finish(self, cb, status, data, err):
         self._busy = False
+        self._pin = None
+        self.last_idx = self.idx
         try:
             cb(status, data, err)
         except Exception as e:
@@ -236,7 +269,7 @@ class WebBridge(QObject):
                 LOG.warning(f"[WEB] {why}")
                 self.page.load(QUrl("about:blank"))     # stop a challenge page reloading forever
                 self._tried.add(self.idx)
-                nxt = self._next_site()
+                nxt = None if self._pin is not None else self._next_site()
                 if nxt is not None:                     # another site: the waiters go there
                     self._use(nxt)
                     QTimer.singleShot(0, self._start_loading)
@@ -249,7 +282,7 @@ class WebBridge(QObject):
         self._ready_done = done
         QTimer.singleShot(800, check)
 
-    def _run(self, path, payload, cb, retried):
+    def _run(self, path, payload, cb, retried, pin=None):
         cid = f"c{next(self._ids)}"
         js = "window.neoCall(%s, %s, %s, %s);" % (
             json.dumps(cid), json.dumps(path), json.dumps(payload), json.dumps(self.api_key))
@@ -269,7 +302,7 @@ class WebBridge(QObject):
                 self._ready = False
                 if not retried:
                     self._busy = False
-                    self._queue.insert(0, (path, payload, cb, True))
+                    self._queue.insert(0, (path, payload, cb, True, pin))
                     QTimer.singleShot(0, self._pump)
                 else:
                     self._finish(cb, 0, None, "bridge page lost / timed out")
@@ -283,20 +316,20 @@ class WebBridge(QObject):
                 self._finish(cb, 0, None, f"bad bridge result: {res[:100]}")
                 return
             status = int(r.get("status") or 0)
-            if status in _DOWN_STATUS and not retried and len(self.urls) > 1:
+            if status in _DOWN_STATUS and not retried and len(self.urls) > 1 and pin is None:
                 nxt = self._next_site()
                 if nxt is not None:                 # this site is down: same call on the next one
                     LOG.warning(f"[WEB] {path} answered {status} on {self.site}, trying the next site")
                     self._tried.add(self.idx)
                     self._use(nxt)
                     self._busy = False
-                    self._queue.insert(0, (path, payload, cb, True))
+                    self._queue.insert(0, (path, payload, cb, True, None))
                     QTimer.singleShot(0, self._pump)
                     return
             if status == 419 and not retried:       # CSRF / session expired: reload, retry
                 self._ready = False
                 self._busy = False
-                self._queue.insert(0, (path, payload, cb, True))
+                self._queue.insert(0, (path, payload, cb, True, pin))
                 QTimer.singleShot(0, self._pump)
                 return
             self._finish(cb, status, r.get("data"), r.get("error") or r.get("text"))

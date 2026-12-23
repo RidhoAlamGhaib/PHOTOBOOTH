@@ -54,7 +54,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.20"
+APP_VERSION = "2026.12.23"
 
 
 # --- CONFIG ---
@@ -73,16 +73,23 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _setup_logging():
+    """The log file keeps only what went wrong (WARNING and ERROR: a print that failed,
+    an upload that will be retried, the backup website in use, ...) plus one [START]
+    line per start. Normal progress messages are not written. For testing a build,
+    start it with --log-semua: then everything (INFO too) goes into the file. Running
+    from source (not the exe) also shows the INFO messages in the console."""
     log_file = LOG_DIR / f"photobooth_{datetime.datetime.now().strftime('%Y%m%d')}.log"
     logger = logging.getLogger()
-    logger.setLevel(logging.DEBUG)
+    frozen = getattr(sys, "frozen", False)
+    log_all = "--log-semua" in sys.argv
+    logger.setLevel(logging.INFO if (log_all or not frozen) else logging.WARNING)
     for h in list(logger.handlers):
         logger.removeHandler(h)
     fmt = logging.Formatter(
         "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S")
     fh = logging.FileHandler(log_file, encoding="utf-8")
-    fh.setLevel(logging.DEBUG)
+    fh.setLevel(logging.INFO if log_all else logging.WARNING)
     fh.setFormatter(fmt)
     logger.addHandler(fh)
     if not getattr(sys, "frozen", False):
@@ -114,14 +121,9 @@ def _setup_logging():
     if getattr(sys, "frozen", False):
         sys.stdout = _LogWriter(logging.INFO)
         sys.stderr = _LogWriter(logging.ERROR)
-    logger.info("=" * 60)
-    logger.info("Photobooth Ceria starting up")
-    logger.info(f"  Python:    {sys.version.split()[0]}")
-    logger.info(f"  Platform:  {platform.system()} {platform.release()}")
-    logger.info(f"  Frozen:    {getattr(sys, 'frozen', False)}")
-    logger.info(f"  BASE_DIR:  {BASE_DIR}")
-    logger.info(f"  Log file:  {log_file}")
-    logger.info("=" * 60)
+    # One line per start (WARNING so it reaches the file): errors after it belong to this run.
+    logger.warning(f"[START] NeoPhoto {APP_VERSION} | Python {sys.version.split()[0]} | "
+                   f"{platform.system()} {platform.release()} | {BASE_DIR}")
     return logger
 
 LOG = _setup_logging()
@@ -388,14 +390,14 @@ _FALLBACK_DEFAULTS = {
     #              printCount = sheets printed; nothing else to pay, nothing sent back.
     # qris_provider: "midtrans" or "bca". When BOTH have their keys in NeoPhoto.py they
     # are used together automatically (each payment goes to Midtrans with a chance of
-    # midtrans_share_percent, else BCA; recorded the same either way); with only one
-    # keyed provider that one is used. Keys are set in NeoPhoto.py, not here.
+    # MIDTRANS_SHARE_PERCENT in NeoPhoto.py, else BCA; recorded the same either way);
+    # with only one keyed provider that one is used. Keys and the share are set in
+    # NeoPhoto.py, not here.
     # coupon_start_minutes: after the code is accepted, time to press MULAI FOTO;
     # the code is used up only when MULAI is pressed (timeout/cancel keeps it unused).
     "payment": {
         "mode": "qris",
         "qris_provider": "midtrans",
-        "midtrans_share_percent": 5,
         "coupon_start_minutes": 5,
         # BCA QRIS: this machine's Terminal ID when each booth has its own
         # (empty = BCA_TERMINAL_ID in NeoPhoto.py).
@@ -409,6 +411,13 @@ _FALLBACK_DEFAULTS = {
     # the main site is down. Several separated by commas.
     "website": {
         "backup_url": "",
+    },
+    # Sheets printed for sessions that went through the backup website (code found only
+    # there, or the session saved there while the main site was down). Those sessions
+    # are not in the central database, so: paper used = sheets in the central database
+    # + err.count. Counted up by the app; reset it by hand after counting the paper.
+    "err": {
+        "count": 0,
     },
     # Customer contact form after payment, before the photos.
     # required: any of "name", "phone", "email", "instagram".
@@ -486,13 +495,33 @@ def _add_missing(dst, defaults):
     return added
 
 
+# Settings that config.json no longer decides (now fixed in NeoPhoto.py): taken out of
+# the file on start, so nobody thinks changing them there does anything.
+_OBSOLETE_CONFIG = ("payment.midtrans_share_percent",)
+
+
+def _drop_obsolete(cfg):
+    """Remove _OBSOLETE_CONFIG keys from cfg (in place). True when one was there."""
+    dropped = False
+    for dotted in _OBSOLETE_CONFIG:
+        *path, last = dotted.split(".")
+        cur = cfg
+        for k in path:
+            cur = cur.get(k) if isinstance(cur, dict) else None
+        if isinstance(cur, dict) and last in cur:
+            del cur[last]
+            dropped = True
+    return dropped
+
+
 def _fill_config_file(cfg_file, user_cfg):
     """New settings of this version written into config.json with their
     default values, so the file shows every setting (the values already in
     the file stay as they are). Keeps config.json.bak; never fatal."""
     import os, shutil
     try:
-        if not _add_missing(user_cfg, _FALLBACK_DEFAULTS):
+        dropped = _drop_obsolete(user_cfg)
+        if not _add_missing(user_cfg, _FALLBACK_DEFAULTS) and not dropped:
             return
         shutil.copyfile(cfg_file, cfg_file.with_name(cfg_file.name + ".bak"))
         tmp = cfg_file.with_name(cfg_file.name + ".tmp")
@@ -541,6 +570,7 @@ def _load_app_config():
             with open(cfg_file, "r", encoding="utf-8-sig") as f:
                 user_cfg = json.load(f)
             _deep_merge(cfg, user_cfg)
+            _drop_obsolete(cfg)
             _cfg_print(f"[CONFIG] OK loaded from {cfg_file}")
             if isinstance(user_cfg, dict):
                 _fill_config_file(cfg_file, user_cfg)
@@ -718,6 +748,9 @@ MIDTRANS_SERVER_KEY     = "Mid-server-jVVTZF1E1sM~1OP.dHdStWqp"        # fill in
 MIDTRANS_IS_PRODUCTION  = True      # production key (Mid-server-...)
 MIDTRANS_MERCHANT_ID    = "G265312901"
 QRIS_ACQUIRER           = "gopay"
+# BCA + Midtrans both keyed: share of the payments (percent) that go to Midtrans, the
+# rest to BCA. Fixed here on purpose: config.json cannot change it.
+MIDTRANS_SHARE_PERCENT  = 5
 PAYMENT_TIMEOUT_MINUTES = 5
 PAYMENT_ITEM_NAME       = "NEO PHOTO Photobooth"
 # Prices live in config.json: "pricing" (defaults) + per-layout overrides.
@@ -1136,7 +1169,7 @@ def coupon_mode():
 
 class SplitQrisClient:
     """BCA and Midtrans together (on by itself when both have keys): each payment
-    goes to Midtrans with a chance of "midtrans_share_percent" (default 5), otherwise to
+    goes to Midtrans with a chance of MIDTRANS_SHARE_PERCENT (default 5), otherwise to
     BCA. When the chosen one cannot make a QR the other is tried, so the customer can
     still pay. Every payment is recorded exactly like with one provider, plus which
     provider took it (payment info "provider", session record "payment_provider")."""
@@ -1222,8 +1255,7 @@ def make_qris_client():
     has keys: that one. Neither: demo QR of the provider chosen in Settings."""
     bca, midtrans = BcaQrisClient(), QrisClient()
     if not bca.mock and not midtrans.mock:
-        return SplitQrisClient(_payment_cfg().get("midtrans_share_percent", 5),
-                               bca=bca, midtrans=midtrans)
+        return SplitQrisClient(MIDTRANS_SHARE_PERCENT, bca=bca, midtrans=midtrans)
     if not bca.mock:
         return bca
     if not midtrans.mock:
@@ -3994,7 +4026,7 @@ class MainWindow(QMainWindow):
     def _active_site(self):
         """The website in use now: the main one, or the backup while the main is down."""
         bridge = getattr(self, "web_bridge", None)
-        return bridge.site if bridge is not None else _site_url(BOOTH_SITE_URL)
+        return bridge.default_site if bridge is not None else _site_url(BOOTH_SITE_URL)
 
     def _site_changed(self, site):
         LOG.warning(f"[WEB] website aktif sekarang: {site}")
@@ -6267,13 +6299,47 @@ class MainWindow(QMainWindow):
             self._coupon_reject("Kode belum bisa dicek",
                                 "Mesin ini belum tersambung ke website.")
             return
-        job = {"code": code}
+        job = {"code": code, "tried": [], "errors": []}
         self._coupon_job = job
         self.cp_status.setText("Mengecek kode…")
         self.btn_cp_next.setEnabled(False)
-        self.web_bridge.call("/booth/coupon", {"code": code},
-                             lambda st, data, err: self._coupon_checked(
-                                 job, *coupon_result_from(st, data, err)))
+        self._coupon_lookup(job, None)
+
+    def _coupon_lookup(self, job, site):
+        """Ask one website about the code (site None = the one in use, else its index).
+        A code the site does not know is asked on the next site (main, then the backup
+        one(s): a code bought while the main site was down lives only on the backup)."""
+        bridge = self.web_bridge
+
+        def got(st, data, err):
+            if job is not self._coupon_job:
+                return
+            served = bridge.last_idx
+            job["tried"].append(served)
+            status, info = coupon_result_from(st, data, err)
+            if status in ("ok", "used", "not_paid"):
+                job["site"] = served
+                if served != 0:
+                    LOG.warning(f"[COUPON] {job['code']}: found on the backup site {bridge.urls[served]} "
+                                f"({status})")
+                self._coupon_checked(job, status, info)
+                return
+            if status == "error":
+                job["errors"].append(info)
+            nxt = [i for i in range(len(bridge.urls)) if i not in job["tried"]]
+            if nxt:
+                if status == "not_found":
+                    LOG.info(f"[COUPON] {job['code']}: not on {bridge.urls[served]}, "
+                             f"asking {bridge.urls[nxt[0]]}")
+                self._coupon_lookup(job, nxt[0])
+                return
+            # Nowhere: "not found" only when no site failed to answer.
+            if job["errors"]:
+                self._coupon_checked(job, "error", job["errors"][0])
+            else:
+                self._coupon_checked(job, "not_found", info)
+
+        bridge.call("/booth/coupon", {"code": job["code"]}, got, site=site)
 
     def _coupon_checked(self, job, status, data):
         if job is not self._coupon_job:
@@ -6321,6 +6387,8 @@ class MainWindow(QMainWindow):
             return
         self._coupon = {"code": code, "order_id": data.get("order_id"),
                         "item_id": data.get("item_id"),
+                        # website the code lives on (0 = main): use / done go there too
+                        "site": int(job.get("site") or 0),
                         "print_type": data.get("print_type"), "print_count": prints}
         if free_pick:
             # Code without a layout (no printType): the customer picks any layout of this
@@ -6366,6 +6434,17 @@ class MainWindow(QMainWindow):
         self._session_access_code = code
         self._access_done()
 
+    def _err_count_add(self, sheets, why):
+        """config.json err.count += sheets: sheets printed for sessions the central
+        database does not have (they went through the backup website). Paper used =
+        sheets in the central database + err.count."""
+        try:
+            n = int(cfg_get("err.count", 0) or 0) + max(0, int(sheets))
+            save_config_values({"err.count": n})
+            LOG.warning(f"[ERR] err.count +{sheets} = {n} ({why})")
+        except Exception as e:
+            LOG.error(f"[ERR] err.count not saved (+{sheets}, {why}): {e}")
+
     def _flush_sessions_now(self):
         if self.web_bridge is not None:
             self._flush_sessions_bridge()
@@ -6390,6 +6469,10 @@ class MainWindow(QMainWindow):
             if ok or status == 400:
                 with _sessions_lock:      # drop exactly this record (a newer one may have replaced it)
                     _write_session_queue([r for r in _read_session_queue() if r != rec])
+                if ok and rec.get("stage") == "done" and self.web_bridge.last_idx != 0:
+                    # Saved on the backup site: not in the central database.
+                    self._err_count_add(int(rec.get("prints") or 1),
+                                        f"session {sid} saved on the backup site")
                 if ok:
                     LOG.info(f"[DB] uploaded session {sid} ({rec.get('stage')})")
                 else:
@@ -7762,7 +7845,8 @@ class MainWindow(QMainWindow):
             "machine": str(CONFIG.get("booth_name", "") or ""),
             "outlet": str(CONFIG.get("outlet", "") or "")},
             lambda st, data, err: self._coupon_used(
-                job, *coupon_result_from(st, data, err, "/booth/coupon/use")))
+                job, *coupon_result_from(st, data, err, "/booth/coupon/use")),
+            site=c.get("site", 0))
 
     def _coupon_used(self, job, status, data):
         if job is not self._ready_job:
@@ -7811,9 +7895,9 @@ class MainWindow(QMainWindow):
             "prints": int(getattr(self, "_pending_copies", 1) or 1),
             "folder_url": getattr(self, "_pending_folder_url", None) or "",
         }
-        self._send_coupon_done(code, payload, 1)
+        self._send_coupon_done(code, payload, 1, coupon.get("site", 0))
 
-    def _send_coupon_done(self, code, payload, attempt):
+    def _send_coupon_done(self, code, payload, attempt, site=0):
         """POST /booth/coupon/done; a failed try is sent again (4 tries, 30/60/90 s apart)."""
         frame = payload.get("frame", "")
 
@@ -7822,13 +7906,13 @@ class MainWindow(QMainWindow):
                 LOG.warning(f"[COUPON] {code}: usage report failed ({st}), try {attempt}/4: {err or data}")
                 if attempt < 4 and int(st or 0) not in (401, 404, 422):
                     QTimer.singleShot(30000 * attempt, lambda: self.web_bridge is not None and
-                                      self._send_coupon_done(code, payload, attempt + 1))
+                                      self._send_coupon_done(code, payload, attempt + 1, site))
             elif isinstance(data, dict) and data.get("saved") is False:
                 LOG.warning(f"[COUPON] {code}: usage not saved (website migration not run yet)")
             else:
                 LOG.info(f"[COUPON] {code}: usage saved (frame {frame}, {payload['photos']} photo(s))")
         try:
-            self.web_bridge.call("/booth/coupon/done", payload, _done)
+            self.web_bridge.call("/booth/coupon/done", payload, _done, site=site)
         except Exception as e:
             LOG.warning(f"[COUPON] {code}: usage report failed: {e}")
 
@@ -10433,7 +10517,10 @@ class MainWindow(QMainWindow):
                     try:
                         ok = print_session_image(canvas_for_print, layout=layout_snap,
                                                  password=password, qr_url=folder_url)
-                        LOG.info(f"[PRINT] copy {n + 1}/{copies} sent={ok}")
+                        if ok:
+                            LOG.info(f"[PRINT] copy {n + 1}/{copies} sent")
+                        else:
+                            LOG.error(f"[PRINT] copy {n + 1}/{copies} NOT printed")
                     except Exception as e:
                         LOG.error(f"[PRINT] copy {n + 1}/{copies} uncaught: {e}")
             def _print_then_refresh():
@@ -10640,6 +10727,9 @@ class MainWindow(QMainWindow):
                 LOG.error(f"[DB] session record failed: {e}")
         else:
             self._report_coupon_done(self._pending_coupon)
+            if int(self._pending_coupon.get("site") or 0) != 0:
+                self._err_count_add(int(getattr(self, "_pending_copies", 1) or 1),
+                                    f"code {self._pending_coupon.get('code')} from the backup site")
         self._customer = {}
         self._coupon = None
 
@@ -10748,7 +10838,8 @@ class MainWindow(QMainWindow):
                     f"{f}/{t} FILE GAGAL UPLOAD"))
             else:
                 self._ui(lambda: self.done_status.setText("ALL FILES UPLOADED"))
-            LOG.info(f"[GDRIVE] session done: {folder_url} ({total - failed}/{total} ok)")
+            (LOG.warning if failed else LOG.info)(
+                f"[GDRIVE] session done: {folder_url} ({total - failed}/{total} ok)")
 
         threading.Thread(target=_upload_session, daemon=True).start()
 

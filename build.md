@@ -199,11 +199,18 @@ PowerShell says "running scripts is disabled" for `activate`? You don't need it:
 
 ## 6. Test the build (before the event)
 
-Run `dist\NeoPhoto\NeoPhoto.exe`, then open the newest `logs\photobooth_YYYYMMDD.log`:
+The log normally keeps only problems (warnings / errors, e.g. a print that failed) plus one
+`[START]` line per start. To test a build, start it with everything logged:
+
+```
+dist\NeoPhoto\NeoPhoto.exe --log-semua
+```
+
+then open the newest `logs\photobooth_YYYYMMDD.log`:
 
 | Check | Log line you want |
 |---|---|
-| Frozen mode + right folder | `Frozen: True`, `BASE_DIR: ...\NeoPhoto` |
+| Right version + folder | `[START] NeoPhoto 2026.12.x \| Python ... \| ...\NeoPhoto` |
 | Config loaded | `[CONFIG] OK loaded from ...\config.json` |
 | Canon | `[CAMERA] source=canon`, `[CANON] session opened`, `[CANON] live view -> PC` |
 | Fonts | `[FONT] ui='Nunito' display='Fredoka'` |
@@ -213,7 +220,7 @@ Run `dist\NeoPhoto\NeoPhoto.exe`, then open the newest `logs\photobooth_YYYYMMDD
 | HTTPS | `[TLS] using the Windows certificate store (truststore)` |
 | Website DB | `[DB] uploaded session ...` |
 | Drive | `[GDRIVE] subfolder created: https://drive.google.com/...` |
-| Print | `[PRINT] copy 1/1 sent=True` |
+| Print | `[PRINT] copy 1/1 sent` (`NOT printed` = failed) |
 | Individual photos | `[INDIV] saved 6/6 to ...\captures\SESSION_...; 4 for Drive (picked)` |
 | Frames / products / update check | `[REMOTE] Frame: ... \| Produk: ... \| Aplikasi: sudah versi terbaru (2026.12.2)` (20 s after start) |
 
