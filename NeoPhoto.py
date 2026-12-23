@@ -3934,13 +3934,14 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(30000, self._db_timer.timeout.emit)
         self.dnp = None
         self._start_dnp_monitor()
-        # Machine status for the website dashboard (running, screen, paper left).
+        # Machine status for the website dashboard (running, screen, paper left): sent
+        # when the app opens and after every print (not on a timer).
         self._started_at = time.time()
         self._last_session_done = None
         self._hb_pending = False
-        self._hb_timer = QTimer(self)
+        self._hb_timer = QTimer(self)                 # every minute: back to the main site?
         self._hb_timer.setInterval(60 * 1000)
-        self._hb_timer.timeout.connect(self._send_heartbeat)
+        self._hb_timer.timeout.connect(self._check_main_site)
         self._hb_timer.start()
         QTimer.singleShot(15000, self._send_heartbeat)
         if PRODUCTS_URL:
@@ -4035,15 +4036,20 @@ class MainWindow(QMainWindow):
     def _site_changed(self, site):
         LOG.warning(f"[WEB] website aktif sekarang: {site}")
 
-    def _send_heartbeat(self):
-        """Every minute: tell the website this booth is running (dashboard "Kondisi mesin")."""
-        if getattr(self, "web_bridge", None) is None or self._hb_pending or getattr(self, "_shut_down", False):
-            return
-        # On the backup site for 10 minutes and nobody at the booth: try the main site again.
-        bridge = self.web_bridge
-        if (bridge.on_backup() and time.time() - bridge.switched_at > 600
+    def _check_main_site(self):
+        """Every minute: on the backup site for 10 minutes and nobody at the booth: try
+        the main site again."""
+        bridge = getattr(self, "web_bridge", None)
+        if (bridge is not None and bridge.on_backup() and time.time() - bridge.switched_at > 600
                 and self._machine_state()[0] == "idle"):
             bridge.try_primary()
+
+    def _send_heartbeat(self, attempt=1):
+        """When the app opens and after every print: tell the website how this booth is
+        (dashboard "Kondisi mesin": screen, paper left = printer + err.count, printer).
+        A failed send is tried again 1 and 2 minutes later."""
+        if getattr(self, "web_bridge", None) is None or self._hb_pending or getattr(self, "_shut_down", False):
+            return
         if not str(CONFIG.get("booth_name", "") or "").strip():
             return
         try:
@@ -4059,6 +4065,8 @@ class MainWindow(QMainWindow):
                 if not getattr(self, "_hb_warned", False):
                     self._hb_warned = True
                     LOG.warning(f"[STATUS] heartbeat failed ({st}): {err or data}")
+                if attempt < 3:
+                    QTimer.singleShot(60000 * attempt, lambda: self._send_heartbeat(attempt + 1))
             elif getattr(self, "_hb_warned", False):
                 self._hb_warned = False
                 LOG.info("[STATUS] heartbeat ok again")
