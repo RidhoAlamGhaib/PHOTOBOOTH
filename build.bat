@@ -53,6 +53,8 @@ move /Y dist\NeoPhoto.exe dist\NeoPhoto\ >nul
 xcopy /E /I /Y frames dist\NeoPhoto\frames >nul
 xcopy /E /I /Y models dist\NeoPhoto\models >nul
 copy /Y CyStat64.dll dist\NeoPhoto\ >nul
+rem Qt's platforms plugin next to the exe too (NeoPhoto uses it when the bundled one is missing)
+".venv-build\Scripts\python.exe" -c "import PyQt5,pathlib,shutil; r=pathlib.Path(PyQt5.__file__).parent; p=next(r.glob('Qt*/plugins/platforms')); shutil.copytree(p, 'dist/NeoPhoto/platforms', dirs_exist_ok=True)"
 rem config.json: only the first time, so your settings in dist\NeoPhoto are kept
 if not exist dist\NeoPhoto\config.json copy /Y config.json dist\NeoPhoto\ >nul
 if exist client_secret.json  copy /Y client_secret.json  dist\NeoPhoto\ >nul
