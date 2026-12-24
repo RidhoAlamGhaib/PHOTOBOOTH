@@ -443,7 +443,7 @@ def clean_env():
             LOG.warning(f"[UPDATE] user environment not available ({e}), cleaning this one")
     if not env:
         mei = str(getattr(sys, "_MEIPASS", "") or "").lower()
-        drop = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QTWEBENGINEPROCESS_PATH",
+        drop = ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH", "QTWEBENGINEPROCESS_PATH",
                 "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH")
         env = {k: v for k, v in os.environ.items()
                if not k.upper().startswith(("_PYI_", "_MEIPASS")) and k.upper() not in drop}

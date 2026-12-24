@@ -158,10 +158,38 @@ def _setup_qt_plugins():
                     LOG.warning(f"[QT] ignoring {k}={old} (another program's Qt)")
             _os_env["QT_PLUGIN_PATH"] = str(r)
             _os_env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(r / "platforms")
+            _check_qwindows(r / "platforms")
             return str(r)
     LOG.error("[QT] platforms\\qwindows.dll not found in: " + "; ".join(str(r) for r in roots)
               + " -> rebuild with build.bat (PyQt5 in .venv-build complete, no UPX)")
     return None
+
+
+def _check_qwindows(plug_dir):
+    """Load qwindows.dll once by hand, so the log says WHY Qt would not take it: Qt
+    only says 'could not find' when the file is there but cannot load (a DLL it needs
+    is missing: Visual C++ runtime; blocked by antivirus / Smart App Control; a folder
+    name Qt 5 cannot read)."""
+    if platform.system() != "Windows":
+        return
+    dll = next(iter(sorted(Path(plug_dir).glob("qwindows*.dll"))), None)
+    if dll is None:
+        return
+    try:
+        str(dll).encode("ascii")
+    except UnicodeEncodeError:
+        LOG.error(f"[QT] the plugin folder has non-ASCII letters, Qt 5 may not load it: {dll}")
+    try:
+        import ctypes
+        for name in ("vcruntime140.dll", "msvcp140.dll"):
+            try:
+                ctypes.WinDLL(name)
+            except OSError:
+                LOG.error(f"[QT] {name} missing: install the Microsoft Visual C++ 2015-2022 "
+                          f"Redistributable (x64) on this PC")
+        ctypes.WinDLL(str(dll))
+    except OSError as e:
+        LOG.error(f"[QT] Windows cannot load {dll}: {e}")
 
 
 from os import environ as _os_env   # noqa: E402
