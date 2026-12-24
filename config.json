@@ -108,7 +108,7 @@
   },
   "gdrive": {
     "enabled": true,
-    "event_name": "Wedding-Event",
+    "event_name": "Nabee-01",
     "folder_id": "1DzegRklKYX3LLsk02HKrjL8WzikGyiFy",
     "client_secrets_path": "client_secret.json",
     "token_path": "oauth_token.json"
@@ -128,16 +128,15 @@
   },
   "payment": {
     "mode": "qris",
-    "qris_provider": "bca",
+    "qris_provider": "midtrans",
     "coupon_start_minutes": 5,
-    "bca_terminal_id": "",
-    "midtrans_share_percent": 5
+    "bca_terminal_id": ""
   },
   "booth_name": "NEO-01",
-  "outlet": "",
+  "outlet": "Nabee's",
   "admin": {
-    "exit_password": "1234",
-    "super_password": ""
+    "exit_password": "Neo230623",
+    "super_password": "Superadmin12321"
   },
   "customer_form": {
     "enabled": false,
@@ -158,7 +157,7 @@
     "studio_name": "NEO PHOTO STUDIO",
     "app_title": "Photobooth Ceria",
     "tagline": "Abadikan momen seru kamu — empat foto, satu memori.",
-    "start_button": "Mulai Sesi  →",
+    "start_button": "Mulai Sesi",
     "backgrounds": {
       "home": "",
       "capture": "",
@@ -169,18 +168,18 @@
     "background_image": ""
   },
   "remote": {
-    "frames_folder_id": "",
-    "drive_api_key": "",
-    "sync_minutes": 30
+    "frames_folder_id": "10Gik7dz59dupzNaEf37IUOriO6JOSkPH",
+    "drive_api_key": "AIzaSyBVjTBEqCsXKsppXp4FaM7bhZHVtsuoa3I",
+    "sync_minutes": 0
   },
   "product_overrides": {},
   "capture": {
     "full_frame": true,
     "ready_seconds": 60,
-    "mode": "normal",
+    "mode": "continuous",
     "continuous_countdown": 5,
     "continuous_preview": 1.5,
-    "remote": false,
+    "remote": true,
     "remote_max_photos": 20,
     "remote_countdown": 5,
     "remote_idle_minutes": 15
@@ -192,7 +191,7 @@
     "max_extends": 1
   },
   "foto_bareng": {
-    "enabled": true
+    "enabled": false
   },
   "stickers": {
     "enabled": true,
@@ -201,9 +200,9 @@
     "soft_file": true
   },
   "beauty": {
-    "enabled": true,
+    "enabled": false,
     "intensity": 0.6,
-    "live": true
+    "live": false
   },
   "filters": {
     "extra_effects": false
@@ -220,5 +219,8 @@
   },
   "website": {
     "backup_url": ""
+  },
+  "err": {
+    "count": 0
   }
 }

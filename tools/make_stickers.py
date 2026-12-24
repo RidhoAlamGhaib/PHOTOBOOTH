@@ -1,10 +1,15 @@
-"""Booth sticker pack (drawn here, no external art).
+"""Booth sticker pack.
 
 Usage: python tools/make_stickers.py stickers
 
-Writes every PNG plus stickers.json into the folder. This overwrites the
-built-in PNGs and stickers.json, so keep your own stickers somewhere else
+Writes every drawn PNG plus stickers.json into the folder. This overwrites the
+built-in drawn PNGs and stickers.json, so keep your own stickers somewhere else
 first (or add them to SPEC at the bottom of this file).
+
+Not every PNG in SPEC is drawn here: the wc_*.png stickers (watercolour
+illustrations) and the Hero tab's photos / renders are finished art kept
+in stickers/; this script only lists them in stickers.json and never touches
+the files.
 """
 import json
 import math
@@ -772,8 +777,10 @@ def draw_all():
     cheek_star(); gems(); freckles(); hibiscus(); tear_glitter()
 
 
-def P(file, anchor, width, dy=0.0, dx=0.0, rot=0.0):
+def P(file, anchor, width, dy=0.0, dx=0.0, rot=0.0, shadow=None):
     p = {"file": file, "anchor": anchor, "width": width}
+    if shadow is not None:
+        p["shadow"] = shadow
     if dy:
         p["dy"] = dy
     if dx:
@@ -783,51 +790,59 @@ def P(file, anchor, width, dy=0.0, dx=0.0, rot=0.0):
     return p
 
 
-BLUSH = P("blush.png", "cheeks", 0.34)
+BLUSH = P("wc_blush.png", "eyes", 1.02, 0.3, shadow=0)
 
 # (id, label, category, [parts]). anchor + width (face widths) + dy/dx (face
 # widths, dy < 0 = up) + rot (degrees, extra tilt). See stickers/README.md.
 SPEC = [
     # Cute
-    ("pita", "Pita", "Cute", [P("bow.png", "head", 0.8, -0.08)]),
-    ("pita_putih", "Putih", "Cute", [P("bow_white.png", "head", 0.8, -0.08)]),
-    ("pita_merah", "Merah", "Cute", [P("bow_red.png", "head", 0.8, -0.08)]),
-    ("pita_lilac", "Lilac", "Cute", [P("bow_lilac.png", "head", 0.8, -0.08)]),
-    ("pita_kembar", "Pita Duo", "Cute", [P("bow.png", "head", 0.45, 0.12, -0.42, -20),
-                                            P("bow.png", "head", 0.45, 0.12, 0.42, 20)]),
-    ("pita_blush", "Pita Pipi", "Cute", [P("bow.png", "head", 0.8, -0.08), BLUSH]),
-    ("blush", "Blush", "Cute", [P("blush.png", "cheeks", 0.36)]),
-    ("tiara", "Tiara", "Cute", [P("tiara.png", "head", 0.85, -0.08)]),
-    ("bando_mutiara", "Mutiara", "Cute", [P("pearl_headband.png", "head", 1.15, 0.12)]),
-    ("mahkota_bunga", "Flower", "Cute", [P("flower_crown.png", "head", 1.25, 0.08)]),
+    ("pita", "Pita", "Cute", [P("wc_bow.png", "head", 0.65, -0.3)]),
+    ("pita_putih", "Putih", "Cute", [P("wc_bow_white.png", "head", 0.65, -0.3)]),
+    ("pita_merah", "Merah", "Cute", [P("wc_bow_red.png", "head", 0.65, -0.3)]),
+    ("pita_lilac", "Lilac", "Cute", [P("wc_bow_lilac.png", "head", 0.65, -0.3)]),
+    ("pita_kembar", "Pita Duo", "Cute", [P("wc_bow.png", "head", 0.38, -0.05, -0.45, -20),
+                                            P("wc_bow.png", "head", 0.38, -0.05, 0.45, 20)]),
+    ("pita_blush", "Pita Pipi", "Cute", [P("wc_bow.png", "head", 0.65, -0.3), BLUSH]),
+    ("blush", "Blush", "Cute", [P("wc_blush_hearts.png", "eyes", 1.0, 0.3, shadow=0)]),
+    ("tiara", "Tiara", "Cute", [P("wc_pink_tiara.png", "head", 1.28, -0.3)]),
+    ("bando_mutiara", "Mutiara", "Cute", [P("wc_pearls.png", "head", 1.21, -0.1)]),
+    ("mahkota_bunga", "Flower", "Cute", [P("wc_garland.png", "head", 1.45, -0.24)]),
+    ("bando_bunga", "Floral", "Cute", [P("wc_flower_band.png", "head", 1.64, -0.03)]),
+    ("daisy", "Daisy", "Cute", [P("wc_daisy.png", "eyes", 1.0, 0.3, shadow=0.12)]),
+    ("stroberi", "Stroberi", "Cute", [P("wc_strawberry.png", "head", 1.73, 0.01)]),
     ("kupu_kupu", "Kupu-kupu", "Cute", [P("butterflies.png", "head", 1.15, -0.05)]),
-    ("sparkle", "Sparkle", "Cute", [P("sparkles.png", "head", 1.6, -0.12)]),
-    ("ceri", "Ceri", "Cute", [P("cherries.png", "head", 0.36, 0.1, 0.4, 15)]),
+    ("sparkle", "Sparkle", "Cute", [P("wc_sparkles.png", "head", 1.7, -0.3)]),
+    ("ceri", "Ceri", "Cute", [P("wc_cherry.png", "head", 0.4, 0.05, 0.48, 15)]),
     # Hewan
-    ("kucing", "Kucing", "Hewan", [P("cat_ears.png", "head", 1.4), BLUSH]),
-    ("kucing_kumis", "Meong", "Hewan", [P("cat_ears.png", "head", 1.4),
+    ("kucing", "Kucing", "Hewan", [P("wc_cat_ears.png", "head", 1.34, -0.3), BLUSH]),
+    ("kucing_kumis", "Meong", "Hewan", [P("wc_cat_ears.png", "head", 1.34, -0.3),
                                                P("whiskers_dark.png", "nose", 1.1, 0.02)]),
-    ("kelinci", "Kelinci", "Hewan", [P("bunny_ears.png", "head", 0.95, -0.35)]),
-    ("kelinci_hidung", "Bunny", "Hewan", [P("bunny_ears.png", "head", 0.95, -0.35),
+    ("kelinci", "Kelinci", "Hewan", [P("wc_bunny.png", "head", 1.8, -0.64, -0.02)]),
+    ("kelinci_hidung", "Bunny", "Hewan", [P("wc_bunny.png", "head", 1.8, -0.64, -0.02),
                                                  P("whiskers.png", "nose", 1.0, 0.02)]),
-    ("anjing", "Anjing", "Hewan", [P("dog_ears.png", "head", 1.5, 0.32), P("dog_nose.png", "nose", 0.36, 0.0)]),
-    ("beruang", "Beruang", "Hewan", [P("bear_ears.png", "head", 1.2, -0.15), BLUSH]),
+    ("anjing", "Anjing", "Hewan", [P("wc_dog.png", "head", 2.24, 0.17)]),
+    ("beruang", "Beruang", "Hewan", [P("wc_bear.png", "head", 1.95, 0.15)]),
     ("panda", "Panda", "Hewan", [P("panda_ears.png", "head", 1.2, -0.15), BLUSH]),
     ("rubah", "Rubah", "Hewan", [P("fox_ears.png", "head", 1.35, -0.12), P("whiskers_dark.png", "nose", 1.1, 0.02)]),
-    ("tikus", "Tikus", "Hewan", [P("mouse_ears.png", "head", 1.45, -0.15), P("whiskers.png", "nose", 1.0, 0.02)]),
-    ("babi", "Babi", "Hewan", [P("pig_ears.png", "head", 1.3, -0.08), P("pig_nose.png", "nose", 0.36, 0.02)]),
-    ("rusa", "Rusa", "Hewan", [P("antlers.png", "head", 1.6, -0.25), P("red_nose.png", "nose", 0.2, 0.0)]),
-    ("kodok", "Kodok", "Hewan", [P("frog_eyes.png", "head", 1.0, -0.15), BLUSH]),
-    ("bebek", "Bebek", "Hewan", [P("duck_bill.png", "mouth", 0.7, -0.04)]),
+    ("tikus", "Tikus", "Hewan", [P("wc_mouse.png", "head", 2.42, 0.1)]),
+    ("babi", "Babi", "Hewan", [P("wc_pig_nose.png", "nose", 0.4, 0.03), BLUSH]),
+    ("rusa", "Rusa", "Hewan", [P("antlers.png", "head", 1.6, -0.25), P("wc_red_nose.png", "nose", 0.24)]),
+    ("kodok", "Kodok", "Hewan", [P("wc_frog.png", "head", 1.4, -0.17)]),
+    ("bebek", "Bebek", "Hewan", [P("wc_duck.png", "mouth", 0.85, -0.08)]),
+    ("sapi", "Sapi", "Hewan", [P("wc_cow.png", "head", 2.54, 0.11)]),
     # Pesta
     ("topi_pesta", "Ultah", "Pesta", [P("party_hat.png", "head", 0.55, -0.32, 0.2, 18)]),
-    ("mahkota", "Mahkota", "Pesta", [P("king_crown.png", "head", 0.9, -0.25)]),
-    ("malaikat", "Malaikat", "Pesta", [P("halo.png", "head", 0.95, -0.28)]),
-    ("setan", "Tanduk", "Pesta", [P("devil_horns.png", "head", 1.15, -0.1)]),
-    ("kacamata_pixel", "Pixel", "Pesta", [P("pixel_glasses.png", "eyes", 1.1, 0.04, -0.03)]),
-    ("kacamata_bintang", "Star", "Pesta", [P("star_glasses.png", "eyes", 1.12, 0.0)]),
-    ("kacamata_bulat", "Retro", "Pesta", [P("round_glasses.png", "eyes", 1.1, 0.01)]),
-    ("kumis", "Kumis", "Pesta", [P("mustache.png", "mouth", 0.6, -0.1)]),
+    ("happy", "Happy", "Pesta", [P("wc_birthday.png", "head", 2.1, -0.15)]),
+    ("musik", "Musik", "Pesta", [P("wc_music.png", "head", 1.7, -0.3)]),
+    ("penyihir", "Penyihir", "Pesta", [P("wc_witch.png", "head", 1.46, -0.19, 0.07)]),
+    ("bando_bintang", "Bintang", "Pesta", [P("wc_star_bopper.png", "head", 1.63, -0.13, 0.01)]),
+    ("mahkota", "Mahkota", "Pesta", [P("wc_king_crown.png", "head", 1.0, -0.45)]),
+    ("malaikat", "Malaikat", "Pesta", [P("wc_halo.png", "head", 1.2, -0.6)]),
+    ("setan", "Tanduk", "Pesta", [P("wc_devil_horns.png", "head", 0.85, -0.38)]),
+    ("kacamata_pixel", "Pixel", "Pesta", [P("wc_pixel_glasses.png", "eyes", 1.1, 0.03)]),
+    ("kacamata_bintang", "Star", "Pesta", [P("wc_star_glasses.png", "eyes", 1.15, 0.02)]),
+    ("kacamata_bulat", "Retro", "Pesta", [P("wc_round_glasses.png", "eyes", 1.12)]),
+    ("kumis", "Kumis", "Pesta", [P("wc_mustache.png", "mouth", 0.62, -0.12)]),
     ("lidah", "Melet", "Pesta", [P("tongue.png", "mouth", 0.28, 0.12)]),
     ("konfeti", "Konfeti", "Pesta", [P("confetti.png", "head", 1.8, -0.1)]),
     ("wisuda", "Wisuda", "Pesta", [P("grad_cap.png", "head", 1.2, -0.32, 0.0, -6)]),
@@ -835,23 +850,32 @@ SPEC = [
     ("beret", "Beret", "Pesta", [P("beret.png", "head", 1.1, -0.22, 0.08, -10)]),
     ("koboi", "Koboi", "Pesta", [P("cowboy_hat.png", "head", 1.5, -0.3)]),
     # Love
-    ("love", "Love", "Love", [P("hearts.png", "head", 1.7, -0.2)]),
-    ("kacamata", "Kacamata", "Love", [P("heart_glasses.png", "eyes", 1.05, 0.02)]),
+    ("love", "Love", "Love", [P("wc_hearts_arc.png", "head", 1.75, -0.25)]),
+    ("kacamata", "Kacamata", "Love", [P("wc_heart_glasses.png", "eyes", 1.1, 0.02)]),
     ("mata_love", "Mata Love", "Love", [P("heart_eyes.png", "eyes", 1.0, 0.0)]),
-    ("pipi_love", "Pipi Love", "Love", [P("cheek_heart.png", "cheeks", 0.2)]),
-    ("kiss", "Kiss", "Love", [P("kiss.png", "cheeks", 0.26, -0.02, 0.0, -15)]),
+    ("pipi_love", "Pipi Love", "Love", [P("wc_heart_blush.png", "eyes", 1.15, 0.22, shadow=0)]),
+    ("pipi_hati", "Hati", "Love", [P("wc_cheek_hearts.png", "eyes", 1.06, 0.28, shadow=0)]),
+    ("kiss", "Kiss", "Love", [P("kiss.png", "cheeks", 0.26, -0.02, 0.0, -15, shadow=0)]),
     ("lingkar_love", "Love Ring", "Love", [P("heart_halo.png", "head", 1.5, -0.05)]),
     ("love_melayang", "Love Pop", "Love", [P("love_bubbles.png", "head", 0.6, 0.05, 0.55)]),
-    ("love_blush", "Love Pipi", "Love", [P("hearts.png", "head", 1.7, -0.2), BLUSH]),
+    ("love_blush", "Love Pipi", "Love", [P("wc_hearts_arc.png", "head", 1.75, -0.25), BLUSH]),
     # Glam
-    ("pipi_bintang", "Pipi Star", "Glam", [P("cheek_star.png", "cheeks", 0.2)]),
+    ("pipi_bintang", "Pipi Star", "Glam", [P("cheek_star.png", "cheeks", 0.2, shadow=0.15)]),
     ("permata", "Permata", "Glam", [P("gems.png", "eyes", 1.0, 0.14)]),
-    ("glitter", "Glitter", "Glam", [P("tear_glitter.png", "eyes", 1.0, 0.24)]),
-    ("freckles", "Freckles", "Glam", [P("freckles.png", "nose", 0.78, -0.06)]),
-    ("bunga_telinga", "Hibiscus", "Glam", [P("hibiscus.png", "head", 0.42, 0.5, 0.55)]),
-    ("glam_sparkle", "Glam", "Glam", [P("sparkles.png", "head", 1.6, -0.12),
+    ("glitter", "Glitter", "Glam", [P("tear_glitter.png", "eyes", 1.0, 0.24, shadow=0)]),
+    ("freckles", "Freckles", "Glam", [P("freckles.png", "nose", 0.78, -0.06, shadow=0)]),
+    ("bunga_telinga", "Hibiscus", "Glam", [P("wc_hibiscus.png", "head", 0.42, 0.35, 0.62)]),
+    ("tiara_bintang", "Starry", "Glam", [P("wc_star_tiara.png", "head", 1.28, -0.17)]),
+    ("glam_sparkle", "Glam", "Glam", [P("wc_sparkles.png", "head", 1.7, -0.3),
                                                    P("gems.png", "eyes", 1.0, 0.14)]),
-    ("bunga_blush", "Bunga", "Glam", [P("flower_crown.png", "head", 1.25, 0.08), BLUSH]),
+    ("bunga_blush", "Bunga", "Glam", [P("wc_garland.png", "head", 1.45, -0.24), BLUSH]),
+    # Hero (photo / render PNGs and wc_ art kept in stickers/, not drawn by this script)
+    ("hex_crown", "Hex Crown", "Hero", [P("hex_crown.png", "head", 1.4, 0.16)]),
+    ("iron_mask", "Iron Mask", "Hero", [P("iron_mask.png", "eyes", 1.15, 0.05, 0.015)]),
+    ("golden_horns", "Horns", "Hero", [P("golden_horns.png", "head", 1.75, 0.02)]),
+    ("ruby_visor", "Visor", "Hero", [P("ruby_visor.png", "eyes", 1.2, -0.02)]),
+    ("sayap", "Sayap", "Hero", [P("wc_wing_circlet.png", "head", 1.85)]),
+    ("lencana", "Lencana", "Hero", [P("wc_star_badge.png", "head", 0.75, 0.12)]),
 ]
 
 

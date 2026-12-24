@@ -67,6 +67,7 @@ Tambah satu entri di dalam `"stickers": [ ... ]` (jangan lupa koma di antara ent
 | `dy` | geser **naik / turun** (dalam lebar wajah). Minus = naik. `-0.1` = naik sedikit |
 | `dx` | geser **kiri / kanan** (opsional). Minus = kiri |
 | `rot` | miring tambahan dalam derajat (opsional), misal topi miring `15` / `-15` |
+| `shadow` | bayangan halus di bawah sticker (opsional, default `0.22`). `0` = tanpa bayangan, untuk yang nempel di kulit (blush, freckles, bekas kiss) |
 
 Contoh sticker gabungan (dua bagian sekaligus):
 
@@ -125,7 +126,9 @@ cetak selalu ber-sticker).
 | Sticker tidak nempel di sebagian wajah | Wajah terlalu kecil, terlalu miring/nyamping, atau gelap: tidak terdeteksi. |
 | Ukuran terlalu besar / kecil | Ubah `width`. |
 
-Set bawaan (55 sticker, 5 tab: Cute, Hewan, Pesta, Love, Glam) dibuat oleh
-`tools/make_stickers.py`; jalankan `python tools/make_stickers.py stickers` untuk menggambar ulang
-(menimpa PNG bawaan dan `stickers.json`, jadi simpan dulu sticker buatanmu, atau tambahkan
+Set bawaan (71 sticker, 6 tab: Cute, Hewan, Pesta, Love, Glam, Hero). Sticker
+`wc_*.png` (ilustrasi cat air) dan 4 sticker foto/render di tab Hero (`hex_crown`,
+`iron_mask`, `golden_horns`, `ruby_visor`) adalah gambar jadi; sisanya digambar oleh
+`tools/make_stickers.py`. Jalankan `python tools/make_stickers.py stickers` untuk menggambar ulang
+yang digambar script itu (menimpa PNG gambarannya dan `stickers.json`, jadi simpan dulu sticker buatanmu, atau tambahkan
 stickermu ke daftar `SPEC` di bawah file itu).

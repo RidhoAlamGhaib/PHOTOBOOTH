@@ -9,7 +9,7 @@ if "%~1"=="" (
 )
 echo Menyiapkan modul Python...
 py -m pip install -q openpyxl qrcode[pil] cryptography
-py tools\bca_sit.py semua --xlsx "%~1"
+py tools\bca_sit.py semua --wait 120 --xlsx "%~1"
 echo.
 echo Kirim ke grup WA BCA: file SIT_hasil_*.xlsx dan bca_sit_semua_*.log di folder logs.
 start "" "%CD%\logs"

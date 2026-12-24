@@ -4,27 +4,37 @@ the expected response code, and writes the request / response / result into a co
 of BCA's Excel file. Keys come from NeoPhoto.py (BCA_*), nothing secret is printed:
 tokens and signatures are shortened in the log and the Excel.
 
+Three QRs are made, each with its own amount (logs\\bca_sit_qr_A/B/C.png):
+    QR A  paid by BCA: No 8, 9, 19 (and 24 before it is paid), refunds No 32-43
+    QR B  paid by BCA: full refund No 31, then inquiry No 22
+    QR C  NOT paid: BCA tries to pay it 90 minutes later, then inquiry No 26
+
     py tools\\bca_sit.py semua --xlsx Skenario.xlsx
-        Everything below in one go: Generate, then waits (up to --wait minutes) for BCA
-        to pay the QR of No 8, then Inquiry, Refund (field errors) and partial refund.
-        The Excel is saved after each part, so nothing is lost if it is stopped.
+        Everything in one go: Generate, Inquiry (unpaid), then waits (up to --wait
+        minutes) for BCA to pay QR A and B, then Inquiry, Refund (field errors),
+        partial refund + refund limit, full refund. The Excel is saved after each part.
     py tools\\bca_sit.py generate --xlsx Skenario.xlsx
-        No 1-8 and 10-18 for Generate QR. No 8 makes a QR (Rp1.000) for BCA to pay
-        (No 9): its content is printed and saved as logs\\bca_sit_qr.png.
+        No 1-8 and 10-18 for Generate QR, and makes QR A, B, C.
     py tools\\bca_sit.py inquiry --xlsx logs\\SIT_hasil_....xlsx
-        No 1-7 for Inquiry, then the last QR from "generate": paid = No 19, unpaid =
-        No 24; No 25 with a made-up reference.
-    py tools\\bca_sit.py refund --xlsx ...      (after BCA paid the QR)
+        No 1-7 for Inquiry, QR A: paid = No 9 + 19, unpaid = No 24; No 25.
+        --qr b: No 22 (after the full refund); --qr c: No 26 (expired QR).
+    py tools\\bca_sit.py refund --xlsx ...                (after BCA paid QR A)
         No 33-36, 39-43: refund requests with one field wrong (nothing is refunded).
     py tools\\bca_sit.py refund --do partial --xlsx ...
-        No 32: refund half of the paid amount, then No 37: more than what is left.
-    py tools\\bca_sit.py refund --do full --xlsx ...
-        No 31: refund the full amount (use a QR that was paid and not refunded yet).
+        No 32: refund half, No 37: more than what is left, No 38: Rp100 refunds until
+        BCA refuses the 4th.
+    py tools\\bca_sit.py refund --do full --xlsx ...     (after BCA paid QR B)
+        No 31: refund QR B in full, then No 22: inquiry shows it refunded.
+
+Without the PHOTOBOOTH source (folder UAT_BCA): put this file in a folder with
+kunci_bca.txt (made on the first run, fill it in) and the private key file; results
+go to the subfolder "hasil". Or copy the keys of a NeoPhoto.py once with:
+    py bca_sit.py --dari-neophoto C:\\path\\NeoPhoto.py
 
 Each run adds to the Excel given with --xlsx (the first time: BCA's file, then the
-result file it wrote), so the three steps end in one file to send to BCA. The full
-exchange is also written to logs\\bca_sit_<time>.log. Not covered here: No 20, 21,
-23, 27 (tips), 26 (expired QR, needs a payment 1.5 hours later), 29, 38, 44.
+result file it wrote), so all steps end in one file to send to BCA. The full exchange
+is also written to logs\\bca_sit_<time>.log. Not covered here: No 20, 21, 23, 27, 30
+(tips, not used), 28 and 29 (notification: BCA calls the website), 44.
 """
 
 import argparse
@@ -40,16 +50,93 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bca_test import bca_settings  # noqa: E402  (same folder)
-
-ROOT = Path(__file__).resolve().parent.parent
-LOGS = ROOT / "logs"
+HERE = Path(__file__).resolve().parent
+KUNCI = HERE / "kunci_bca.txt"
+# Standalone (folder UAT_BCA: this file + kunci_bca.txt + the private key file, no
+# PHOTOBOOTH source) or inside PHOTOBOOTH\tools (keys from NeoPhoto.py).
+STANDALONE = KUNCI.exists() or not (HERE.parent / "NeoPhoto.py").exists()
+LOGS = HERE / "hasil" if STANDALONE else HERE.parent / "logs"
+LOGDIR = "hasil" if STANDALONE else "logs"
+CMD = "py bca_sit.py" if STANDALONE else "py tools\\bca_sit.py"
 STATE = LOGS / "bca_sit_state.json"
 WIB = datetime.timezone(datetime.timedelta(hours=7))
 STAMP = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
-S = bca_settings()
+KUNCI_CONTOH = """# Kunci BCA untuk UAT. Isi setelah tanda =, tanpa tanda kutip.
+CLIENT_ID=
+CLIENT_SECRET=
+PARTNER_ID=0062
+CHANNEL_ID=95251
+MERCHANT_ID=004096097
+TERMINAL_ID=A1AAY811
+SERVER=https://devapi.klikbca.com
+# File private key (yang public key-nya diberikan ke BCA), satu folder dengan file ini.
+PRIVATE_KEY_FILE=private_key.pem
+"""
+
+
+def settings_from_neophoto(path):
+    """BCA_* constants of a NeoPhoto.py (read, never run)."""
+    import ast
+    out = {}
+    for node in ast.parse(Path(path).read_text(encoding="utf-8-sig")).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name.startswith("BCA_"):
+                try:
+                    out[name] = ast.literal_eval(node.value)
+                except ValueError:
+                    pass
+    return out
+
+
+def settings_from_kunci():
+    if not KUNCI.exists():
+        KUNCI.write_text(KUNCI_CONTOH, encoding="utf-8")
+        sys.exit(f"File {KUNCI.name} baru dibuat di {HERE}. Isi Client ID, Client Secret, dll, "
+                 f"taruh file private key di folder yang sama, lalu jalankan lagi.")
+    kv = {}
+    for line in KUNCI.read_text(encoding="utf-8-sig").splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            kv[k.strip().upper()] = v.strip().strip('"').strip("'")
+    pem = ""
+    if kv.get("PRIVATE_KEY_FILE"):
+        f = Path(kv["PRIVATE_KEY_FILE"])
+        f = f if f.is_absolute() else HERE / f
+        if not f.exists():
+            sys.exit(f"File private key tidak ada: {f}")
+        pem = f.read_text(encoding="utf-8-sig")
+    return {"BCA_CLIENT_ID": kv.get("CLIENT_ID", ""), "BCA_CLIENT_SECRET": kv.get("CLIENT_SECRET", ""),
+            "BCA_PARTNER_ID": kv.get("PARTNER_ID", ""), "BCA_CHANNEL_ID": kv.get("CHANNEL_ID") or "95251",
+            "BCA_MERCHANT_ID": kv.get("MERCHANT_ID", ""), "BCA_TERMINAL_ID": kv.get("TERMINAL_ID", ""),
+            "BCA_BASE_URL": kv.get("SERVER") or "https://devapi.klikbca.com", "BCA_PRIVATE_KEY_PEM": pem}
+
+
+def kunci_from_neophoto(path):
+    """--dari-neophoto: write kunci_bca.txt + private_key.pem from the keys in a NeoPhoto.py."""
+    s = settings_from_neophoto(path)
+    if not (s.get("BCA_CLIENT_ID") and s.get("BCA_PRIVATE_KEY_PEM", "").strip()):
+        sys.exit("Kunci BCA di NeoPhoto.py itu kosong.")
+    (HERE / "private_key.pem").write_text(s["BCA_PRIVATE_KEY_PEM"].strip() + "\n", encoding="utf-8")
+    text = KUNCI_CONTOH
+    for key, name in [("CLIENT_ID", "BCA_CLIENT_ID"), ("CLIENT_SECRET", "BCA_CLIENT_SECRET"),
+                      ("PARTNER_ID", "BCA_PARTNER_ID"), ("CHANNEL_ID", "BCA_CHANNEL_ID"),
+                      ("MERCHANT_ID", "BCA_MERCHANT_ID"), ("TERMINAL_ID", "BCA_TERMINAL_ID")]:
+        if s.get(name):
+            text = "\n".join(f"{key}={s[name]}" if ln.startswith(key + "=") else ln for ln in text.split("\n"))
+    KUNCI.write_text(text, encoding="utf-8")
+    print(f"Kunci disalin ke {KUNCI} dan {HERE / 'private_key.pem'} (isinya tidak ditampilkan).")
+    sys.exit(0)
+
+
+if "--dari-neophoto" in sys.argv:
+    i = sys.argv.index("--dari-neophoto")
+    if i + 1 >= len(sys.argv):
+        sys.exit("Pakai: py bca_sit.py --dari-neophoto <path NeoPhoto.py>")
+    kunci_from_neophoto(sys.argv[i + 1])
+
+S = settings_from_kunci() if STANDALONE else settings_from_neophoto(HERE.parent / "NeoPhoto.py")
 BASE = (S.get("BCA_BASE_URL") or (S.get("BCA_PRODUCTION_URL") if S.get("BCA_IS_PRODUCTION")
                                   else S.get("BCA_SANDBOX_URL"))).rstrip("/")
 CID, SECRET, PEM = S.get("BCA_CLIENT_ID", ""), S.get("BCA_CLIENT_SECRET", ""), S.get("BCA_PRIVATE_KEY_PEM", "")
@@ -165,9 +252,12 @@ def record(no, label, expect, st, out, req, resp, message_has=None, also=None):
 
 def load_state():
     try:
-        return json.loads(STATE.read_text(encoding="utf-8"))
+        st = json.loads(STATE.read_text(encoding="utf-8"))
     except Exception:
         return {}
+    if st.get("referenceNo") and "a" not in st:      # file of an older version: one QR only
+        st = {"a": st}
+    return st
 
 
 def save_state(st):
@@ -175,9 +265,23 @@ def save_state(st):
     STATE.write_text(json.dumps(st, indent=1), encoding="utf-8")
 
 
-def gen_body(amount="1000.00", currency="IDR", mid=None, tid=None, pref=None):
+# The three QRs of one run. Each has its own amount: BCA UAT answered 5004700 General
+# Error to a new QR with the same amount as a QR that was still open on the terminal.
+QRS = {
+    "a": ("QR A", "No 8/9: dibayar tim BCA, lalu inquiry (No 19) dan refund (No 32-43)", (1001, 1999)),
+    "b": ("QR B", "dibayar tim BCA, lalu refund penuh (No 31) dan inquiry sesudahnya (No 22)", (2001, 2999)),
+    "c": ("QR C", "JANGAN dibayar: No 26 (QR kedaluwarsa), dicoba bayar 90 menit kemudian", (3001, 3999)),
+}
+
+
+def rand_amount(key="a"):
+    low, high = QRS[key][2]
+    return f"{random.randint(low, high)}.00"
+
+
+def gen_body(amount=None, currency="IDR", mid=None, tid=None, pref=None):
     return {"partnerReferenceNo": pref or pref_no(),
-            "amount": {"value": amount, "currency": currency},
+            "amount": {"value": amount or rand_amount(), "currency": currency},
             "merchantId": MID if mid is None else mid,
             "terminalId": TID if tid is None else tid,
             "additionalInfo": {"qrOption": "C"}}
@@ -186,6 +290,47 @@ def gen_body(amount="1000.00", currency="IDR", mid=None, tid=None, pref=None):
 def inq_body(ref, pref):
     return {"originalPartnerReferenceNo": pref, "originalReferenceNo": ref, "serviceCode": "47",
             "merchantId": MID, "additionalInfo": {"terminalId": TID}}
+
+
+def rupiah(value):
+    return "Rp" + f"{float(value):,.0f}".replace(",", ".")
+
+
+def make_qr(tok, key, record_no=None):
+    """Generate QR `key` (a/b/c); a 5xx is tried again with a new amount. Saved in the state."""
+    for attempt in range(3):
+        body = gen_body(amount=rand_amount(key))
+        st, out, rq, rs = call(P_GEN, tok, body)
+        if not (500 <= int(st or 0) < 600) or attempt == 2:
+            break
+        print(f"  {QRS[key][0]}: BCA menjawab {out.get('responseCode')} {out.get('responseMessage')}, "
+              f"coba lagi 20 detik (nominal lain)")
+        time.sleep(20)
+    if record_no:
+        ok = record(record_no, "format sesuai, X-PARTNER-ID & CHANNEL-ID sesuai", "2004700", st, out, rq, rs,
+                    also=lambda o: bool(o.get("qrContent")))
+    else:
+        ok = str(out.get("responseCode")) == "2004700" and bool(out.get("qrContent"))
+        if not ok:
+            print(f"  {QRS[key][0]} gagal dibuat: HTTP {st} {out.get('responseCode')} {out.get('responseMessage')}")
+    if not ok:
+        return None
+    qr = {"referenceNo": out.get("referenceNo"), "partnerReferenceNo": body["partnerReferenceNo"],
+          "amount": body["amount"]["value"], "qrContent": out.get("qrContent"), "at": now_ts(),
+          "made": time.time()}
+    state = load_state()
+    state[key] = qr
+    save_state(state)
+    png = LOGS / f"bca_sit_qr_{key.upper()}.png"
+    try:
+        import qrcode
+        qrcode.make(qr["qrContent"]).save(png)
+    except Exception as e:
+        png = f"(gambar tidak dibuat: {e})"
+    print(f"\n  {QRS[key][0]} {rupiah(qr['amount'])} - {QRS[key][1]}\n"
+          f"    referenceNo {qr['referenceNo']}  partnerReferenceNo {qr['partnerReferenceNo']}\n"
+          f"    gambar: {png}")
+    return qr
 
 
 # ---------------------------------------------------------------- scenarios
@@ -209,10 +354,9 @@ def common(path, sc, tok, make_body, service):
     st, out, rq, rs = call(path, tok, make_body(), ts=datetime.datetime.now().strftime("%d-%m-%Y %H:%M:%S"))
     record(6, pre + "X-TIMESTAMP format salah", f"400{sc}01", st, out, rq, rs)
     ext = ext_id()
-    # Generate: another amount than the QR of No 8, so BCA does not see the same QR twice.
     body7 = make_body()
     if "amount" in body7:
-        body7["amount"]["value"] = "1500.00"
+        body7["amount"]["value"] = f"{random.randint(5001, 5999)}.00"   # not the amount of QR A/B/C
     call(path, tok, body7, ext=ext)
     st, out, rq, rs = call(path, tok, body7, ext=ext)
     record(7, pre + "X-EXTERNAL-ID dipakai ulang", f"409{sc}00", st, out, rq, rs)
@@ -220,30 +364,11 @@ def common(path, sc, tok, make_body, service):
 
 def run_generate(tok):
     print("\nGenerate QR (service code 47)")
-    # No 8 first, before any other QR is made: right after another Rp1.000 QR on the same
-    # terminal, BCA UAT answered 5004700 General Error. A 5xx is tried again (new reference).
-    for attempt in range(3):
-        body = gen_body()
-        st, out, rq, rs = call(P_GEN, tok, body)
-        if not (500 <= int(st or 0) < 600) or attempt == 2:
-            break
-        print(f"  No 8: BCA menjawab {out.get('responseCode')} {out.get('responseMessage')}, coba lagi 20 detik")
-        time.sleep(20)
-    if record(8, "format sesuai, X-PARTNER-ID & CHANNEL-ID sesuai", "2004700", st, out, rq, rs,
-              also=lambda o: bool(o.get("qrContent"))):
-        state = {"referenceNo": out.get("referenceNo"), "partnerReferenceNo": body["partnerReferenceNo"],
-                 "amount": body["amount"]["value"], "qrContent": out.get("qrContent"),
-                 "at": now_ts()}
-        save_state(state)
-        print(f"\n  QR No 8 untuk dibayar tim BCA (No 9): referenceNo {state['referenceNo']}, "
-              f"partnerReferenceNo {state['partnerReferenceNo']}, Rp1.000")
-        print(f"  qrContent: {state['qrContent']}")
-        try:
-            import qrcode
-            qrcode.make(state["qrContent"]).save(LOGS / "bca_sit_qr.png")
-            print(f"  Gambar QR: {LOGS / 'bca_sit_qr.png'}")
-        except Exception as e:
-            print(f"  (gambar QR tidak dibuat: {e})")
+    # The QRs first, before any other QR is made (see QRS). QRs of an earlier run are forgotten.
+    save_state({})
+    make_qr(tok, "a", record_no=8)
+    make_qr(tok, "b")
+    make_qr(tok, "c")
     common(P_GEN, "47", tok, gen_body, "Generate")
     for no, label, kw in [(10, "X-PARTNER-ID salah", {"partner": PARTNER + "!"}),
                           (11, "CHANNEL-ID salah", {"channel": CHANNEL + "X"}),
@@ -264,72 +389,125 @@ def run_generate(tok):
     record(17, "currency IDRR", "4004701", st, out, rq, rs)
     st, out, rq, rs = call(P_GEN, tok, gen_body(amount="1234567891234567.00"))
     record(18, "amount 16 digit", "4004701", st, out, rq, rs)
-
-
-def run_inquiry(tok, ref=None, pref=None):
-    print("\nInquiry (service code 51)")
     state = load_state()
-    ref = ref or state.get("referenceNo")
-    pref = pref or state.get("partnerReferenceNo")
-    if ref and pref:
+    if state.get("c"):
+        at = datetime.datetime.fromtimestamp(state["c"]["made"] + 90 * 60)
+        print(f"\n  QR C (No 26): minta tim BCA coba bayar SETELAH jam {at:%H:%M} (harus gagal), "
+              f"lalu jalankan: {CMD} inquiry --qr c --xlsx <file hasil>")
+
+
+def remember_paid(key, out):
+    state = load_state()
+    qr = state.get(key) or {}
+    info = out.get("additionalInfo") or {}
+    qr.update({"paidTime": out.get("paidTime") or qr.get("paidTime"),
+               "issuerReferenceNumber": info.get("issuerReferenceNumber") or qr.get("issuerReferenceNumber"),
+               "issuerName": info.get("issuerName") or qr.get("issuerName"),
+               "paidAmount": (out.get("amount") or {}).get("value") or qr.get("paidAmount") or qr.get("amount")})
+    state[key] = qr
+    save_state(state)
+
+
+def refund_info(out):
+    info = out.get("additionalInfo") or {}
+    return info.get("refundInfo") or out.get("refundInfo") or {}
+
+
+def run_inquiry(tok, ref=None, pref=None, key="a"):
+    """Inquiry on QR `key`: a = No 1-7, 9, 19 or 24 and 25; b = No 22 (after refund); c = No 26."""
+    print(f"\nInquiry (service code 51), {QRS[key][0]}")
+    qr = load_state().get(key) or {}
+    ref = ref or qr.get("referenceNo")
+    pref = pref or qr.get("partnerReferenceNo")
+    status = ""
+    if not (ref and pref):
+        print(f"  Belum ada {QRS[key][0]} dari langkah 'generate' (atau isi --ref dan --pref)")
+    elif key == "c":
+        st, out, rq, rs = call(P_QUERY, tok, inq_body(ref, pref))
+        status = str(out.get("latestTransactionStatus", ""))
+        if record(26, "QR kedaluwarsa (dicoba bayar > 1 jam setelah generate)", "4035100", st, out, rq, rs,
+                  also=lambda o: str(o.get("latestTransactionStatus")) == "06"):
+            state = load_state()
+            state["c"]["done"] = True
+            save_state(state)
+        return False
+    elif key == "b":
+        st, out, rq, rs = call(P_QUERY, tok, inq_body(ref, pref))
+        status = str(out.get("latestTransactionStatus", ""))
+        if status in ("00", "04"):
+            remember_paid("b", out)
+        if refund_info(out):
+            record(22, "QR sudah di-refund penuh", "2005100", st, out, rq, rs,
+                   also=lambda o: float((refund_info(o).get("availableAmount") or {}).get("value") or 0) == 0)
+        return status in ("00", "04")
+    else:
         common(P_QUERY, "51", tok, lambda: inq_body(ref, pref), "Inquiry")
         st, out, rq, rs = call(P_QUERY, tok, inq_body(ref, pref))
         status = str(out.get("latestTransactionStatus", ""))
-        if status == "00":
-            record(9, "QR No 8 dibayar tim BCA (inquiry status 00)", "2005100", st, out, rq, rs,
-                   also=lambda o: str(o.get("latestTransactionStatus")) == "00")
-            record(19, "QR sudah dibayar (tanpa tips)", "2005100", st, out, rq, rs,
-                   also=lambda o: str(o.get("latestTransactionStatus")) == "00")
-            info = out.get("additionalInfo") or {}
-            state.update({"paidTime": out.get("paidTime"),
-                          "issuerReferenceNumber": info.get("issuerReferenceNumber"),
-                          "issuerName": info.get("issuerName"),
-                          "paidAmount": (out.get("amount") or {}).get("value") or state.get("amount")})
-            save_state(state)
+        if status in ("00", "04"):     # 04: paid, and (partly) refunded since
+            remember_paid("a", out)
+            if status == "00":
+                record(9, "QR A dibayar tim BCA (inquiry status 00)", "2005100", st, out, rq, rs,
+                       also=lambda o: str(o.get("latestTransactionStatus")) == "00")
+                record(19, "QR sudah dibayar (tanpa tips)", "2005100", st, out, rq, rs,
+                       also=lambda o: str(o.get("latestTransactionStatus")) == "00")
         else:
             record(24, "QR belum dibayar", "2005100", st, out, rq, rs,
                    also=lambda o: str(o.get("latestTransactionStatus")) == "03")
-            print("  (QR belum dibayar: setelah tim BCA bayar, jalankan inquiry lagi untuk No 19)")
-    else:
-        print("  Belum ada QR dari langkah 'generate' (atau isi --ref dan --pref): No 1-7, 19, 24 dilewati")
-        status = ""
+            print("  (QR A belum dibayar: setelah tim BCA bayar, jalankan inquiry lagi untuk No 9 dan 19)")
     st, out, rq, rs = call(P_QUERY, tok, inq_body(f"{random.getrandbits(128):032x}", pref_no()))
     record(25, "data tidak ditemukan (referensi asal)", "4045101", st, out, rq, rs)
-    return status == "00"
+    return status in ("00", "04")
 
 
-def wait_paid(minutes):
-    """Ask BCA every 20 s whether the QR of No 8 is paid (not written to the Excel)."""
-    state = load_state()
-    if not state.get("referenceNo"):
+def paid_now(tok, key):
+    qr = load_state().get(key) or {}
+    if not qr.get("referenceNo"):
         return False
-    print(f"\nMenunggu QR No 8 dibayar tim BCA (maks {minutes} menit). Kirim logs\\bca_sit_qr.png "
-          f"ke grup WA dan minta dibayar Rp1.000. Ctrl+C untuk berhenti.")
-    end = time.time() + minutes * 60
-    tok, tok_at = token(), time.time()
-    while time.time() < end:
-        if time.time() - tok_at > 600:
-            tok, tok_at = token(), time.time()
-        _, out, _, _ = call(P_QUERY, tok, inq_body(state["referenceNo"], state["partnerReferenceNo"]))
-        if str(out.get("latestTransactionStatus", "")) == "00":
-            print("  Sudah dibayar.")
-            return True
-        left = int((end - time.time()) / 60)
-        print(f"  belum dibayar (status {out.get('latestTransactionStatus') or out.get('responseCode')}), "
-              f"sisa {left} menit", flush=True)
-        time.sleep(20)
-    print("  Belum dibayar sampai batas waktu. Setelah dibayar jalankan: inquiry, lalu refund.")
+    _, out, _, _ = call(P_QUERY, tok, inq_body(qr["referenceNo"], qr["partnerReferenceNo"]))
+    if str(out.get("latestTransactionStatus", "")) in ("00", "04"):
+        remember_paid(key, out)
+        return True
     return False
 
 
-def refund_body(state, amount=None, **change):
+def wait_paid(minutes, keys=("a", "b")):
+    """Ask BCA every 20 s whether the QRs are paid (not written to the Excel). Returns the paid ones."""
+    state = load_state()
+    keys = [k for k in keys if (state.get(k) or {}).get("referenceNo")]
+    if not keys:
+        return set()
+    print(f"\nMenunggu tim BCA membayar (maks {minutes} menit). Kirim gambar ini ke grup WA BCA:")
+    for k in keys:
+        print(f"  {LOGDIR}\\bca_sit_qr_{k.upper()}.png  {QRS[k][0]} {rupiah(state[k]['amount'])}")
+    print("  (QR C jangan dibayar sekarang.)  Ctrl+C untuk berhenti.")
+    end = time.time() + minutes * 60
+    tok, tok_at = token(), time.time()
+    paid = set()
+    while time.time() < end and len(paid) < len(keys):
+        if time.time() - tok_at > 600:
+            tok, tok_at = token(), time.time()
+        for k in keys:
+            if k not in paid and paid_now(tok, k):
+                paid.add(k)
+                print(f"  {QRS[k][0]} sudah dibayar.")
+        if len(paid) < len(keys):
+            wait = ", ".join(QRS[k][0] for k in keys if k not in paid)
+            print(f"  belum dibayar: {wait}, sisa {int((end - time.time()) / 60)} menit", flush=True)
+            time.sleep(20)
+    if len(paid) < len(keys):
+        print("  Belum semua dibayar sampai batas waktu. Setelah dibayar jalankan lagi (lihat bawah).")
+    return paid
+
+
+def refund_body(qr, amount=None, **change):
     body = {"merchantId": MID,
-            "originalPartnerReferenceNo": state["partnerReferenceNo"],
-            "originalReferenceNo": state["referenceNo"],
-            "partnerRefundNo": state.get("issuerReferenceNumber") or "",
-            "refundAmount": {"value": amount or state.get("paidAmount") or state["amount"], "currency": "IDR"},
-            "additionalInfo": {"terminalId": TID, "transactionDate": state.get("paidTime") or "",
-                               "issuerName": state.get("issuerName") or ""}}
+            "originalPartnerReferenceNo": qr["partnerReferenceNo"],
+            "originalReferenceNo": qr["referenceNo"],
+            "partnerRefundNo": qr.get("issuerReferenceNumber") or "",
+            "refundAmount": {"value": amount or qr.get("paidAmount") or qr["amount"], "currency": "IDR"},
+            "additionalInfo": {"terminalId": TID, "transactionDate": qr.get("paidTime") or "",
+                               "issuerName": qr.get("issuerName") or ""}}
     for key, value in change.items():
         target = body["additionalInfo"] if key in ("terminalId", "transactionDate") else body
         if value is None:
@@ -340,23 +518,41 @@ def refund_body(state, amount=None, **change):
 
 
 def run_refund(tok, do):
-    print("\nRefund (service code 78)")
+    """negative = No 33-36, 39-43 (QR A, nothing refunded); partial = No 32, 37, 38 (QR A);
+    full = No 31 (QR B), then inquiry No 22."""
+    print(f"\nRefund (service code 78): {do}")
     state = load_state()
-    if not state.get("paidTime"):
-        sys.exit("  Belum ada transaksi terbayar: jalankan 'generate', minta tim BCA bayar QR-nya, "
-                 "lalu 'inquiry' (No 19) dulu.")
-    if do == "partial":
-        total = float(state.get("paidAmount") or state["amount"])
-        half = f"{total / 2:.2f}"
-        st, out, rq, rs = call(P_REFUND, tok, refund_body(state, half))
-        record(32, f"refund sebagian ({half})", "2007800", st, out, rq, rs)
-        st, out, rq, rs = call(P_REFUND, tok, refund_body(state, f"{total:.2f}"))
-        record(37, "refund > sisa (available amount)", "4047813", st, out, rq, rs)
-        return
+    key = "b" if do == "full" else "a"
+    qr = state.get(key) or {}
+    if not qr.get("paidTime"):
+        print(f"  {QRS[key][0]} belum dibayar (atau belum di-inquiry): No "
+              f"{'31, 22' if key == 'b' else '32-43'} dilewati.")
+        return False
     if do == "full":
-        st, out, rq, rs = call(P_REFUND, tok, refund_body(state))
+        st, out, rq, rs = call(P_REFUND, tok, refund_body(qr))
         record(31, "refund penuh", "2007800", st, out, rq, rs)
-        return
+        run_inquiry(tok, key="b")
+        return True
+    if do == "partial":
+        total = float(qr.get("paidAmount") or qr["amount"])
+        half = f"{int(total // 2)}.00"
+        st, out, rq, rs = call(P_REFUND, tok, refund_body(qr, half))
+        done = 1 if record(32, f"refund sebagian ({rupiah(half)})", "2007800", st, out, rq, rs) else 0
+        st, out, rq, rs = call(P_REFUND, tok, refund_body(qr, f"{total:.2f}"))
+        record(37, "refund > sisa (available amount)", "4047813", st, out, rq, rs)
+        # No 38: at most 3 refunds per transaction. Rp100 each until BCA refuses.
+        for _ in range(5):
+            st, out, rq, rs = call(P_REFUND, tok, refund_body(qr, "100.00"))
+            code = str(out.get("responseCode", ""))
+            if code == "2007800":
+                done += 1
+                print(f"  (refund Rp100 berhasil, sudah {done}x refund)")
+                continue
+            record(38, f"refund ke-{done + 1} (sudah {done}x refund sebelumnya)", "4037815", st, out, rq, rs)
+            break
+        else:
+            record(38, f"refund ke-{done} masih diterima", "4037815", st, out, rq, rs)
+        return True
     cases = [
         (33, "merchantId kosong", "4007802", {"merchantId": None}),
         (34, "originalPartnerReferenceNo > 64 karakter", "4007801", {"originalPartnerReferenceNo": "9" * 65}),
@@ -367,28 +563,31 @@ def run_refund(tok, do):
         (42, "terminalId kosong", "4007802", {"terminalId": None}),
     ]
     for no, label, expect, change in cases:
-        st, out, rq, rs = call(P_REFUND, tok, refund_body(state, **change))
+        st, out, rq, rs = call(P_REFUND, tok, refund_body(qr, **change))
         record(no, label, expect, st, out, rq, rs)
-    body = refund_body(state)
+    body = refund_body(qr)
     body["refundAmount"]["currency"] = "IDRR"
     st, out, rq, rs = call(P_REFUND, tok, body)
     record(36, "currency bukan IDR", "4007801", st, out, rq, rs)
-    body = refund_body(state)
-    body["refundAmount"]["value"] = "1000"
+    body = refund_body(qr)
+    body["refundAmount"]["value"] = str(int(float(body["refundAmount"]["value"])))
     st, out, rq, rs = call(P_REFUND, tok, body)
-    record(43, "amount tanpa desimal (1000)", "4007801", st, out, rq, rs)
+    record(43, f"amount tanpa desimal ({body['refundAmount']['value']})", "4007801", st, out, rq, rs)
+    return True
 
 
 # ---------------------------------------------------------------- output
 NOTES = {
-    9: "Pembayaran QR No 8 oleh tim BCA; status dibayar dicek dengan Inquiry.",
+    9: "Pembayaran QR A (No 8) oleh tim BCA; status dibayar dicek dengan Inquiry.",
     20: "Tidak dipakai: merchant tidak memakai fitur tips.",
     21: "Tidak dipakai: merchant tidak memakai fitur tips.",
     23: "Tidak dipakai: merchant tidak memakai fitur tips.",
-    26: "Perlu pembayaran 1,5 jam setelah generate; dites terpisah bila diminta.",
     27: "Tidak dipakai: merchant tidak memakai fitur tips.",
-    38: "Perlu 4 kali refund pada satu transaksi; dites terpisah bila diminta.",
+    30: "Tidak dipakai: merchant tidak memakai fitur tips.",
 }
+
+
+STALE_NOTES = ("Perlu pembayaran 1,5 jam", "Perlu 4 kali refund")
 
 
 def _blocks(value):
@@ -429,6 +628,9 @@ def write_xlsx(src):
             cell = ws.cell(r, cols[key])
             cell.value = "\n\n".join(f"[{label}]\n{text}" for label, text in merged.items())[:32000]
             cell.alignment = wrap
+        # Notes an older version wrote for a scenario it skipped, now that it was run.
+        if cols.get("Notes") and str(ws.cell(r, cols["Notes"]).value or "").startswith(STALE_NOTES):
+            ws.cell(r, cols["Notes"]).value = None
     for r in range(1, header):
         v = str(ws.cell(r, 1).value or "")
         if v.startswith("Tanggal Pengujian"):
@@ -455,8 +657,10 @@ def main():
     ap.add_argument("--wait", type=int, default=60, help="semua: menit menunggu QR dibayar (default 60)")
     ap.add_argument("--xlsx", help="file Excel skenario BCA (atau hasil langkah sebelumnya)")
     ap.add_argument("--do", choices=("negative", "partial", "full"), default="negative",
-                    help="refund: negative = field salah (tanpa refund), partial = No 32 + 37, full = No 31")
-    ap.add_argument("--ref", help="inquiry: referenceNo QR lain (default: QR terakhir dari generate)")
+                    help="refund: negative = field salah (tanpa refund), partial = No 32, 37, 38, full = No 31 + 22")
+    ap.add_argument("--qr", choices=("a", "b", "c"), default="a",
+                    help="inquiry: QR mana (a = No 19/24, b = No 22 setelah refund penuh, c = No 26 kedaluwarsa)")
+    ap.add_argument("--ref", help="inquiry: referenceNo QR lain (default: dari langkah generate)")
     ap.add_argument("--pref", help="inquiry: partnerReferenceNo QR lain")
     a = ap.parse_args()
     if not (CID and SECRET and PEM.strip() and MID and TID and PARTNER):
@@ -477,20 +681,23 @@ def main():
         if a.step == "semua":
             run_generate(tok)
             save()
-            paid = run_inquiry(token())
+            run_inquiry(token())                     # QR A not paid yet: No 24, 25, 1-7
             save()
-            if not paid:
-                paid = wait_paid(a.wait)
-            if paid:
-                run_inquiry(token())
+            paid = wait_paid(a.wait)
+            if "a" in paid:
+                tok = token()
+                run_inquiry(tok)                     # No 9, 19
                 save()
-                run_refund(token(), "negative")
+                run_refund(tok, "negative")          # No 33-36, 39-43
                 save()
-                run_refund(token(), "partial")
+                run_refund(token(), "partial")       # No 32, 37, 38
+                save()
+            if "b" in paid:
+                run_refund(token(), "full")          # No 31, 22
         elif a.step == "generate":
             run_generate(tok)
         elif a.step == "inquiry":
-            run_inquiry(tok, a.ref, a.pref)
+            run_inquiry(tok, a.ref, a.pref, a.qr)
         else:
             run_refund(tok, a.do)
     finally:
@@ -499,10 +706,33 @@ def main():
         total = sum(len(v) for v in RESULTS.values())
         ok = sum(1 for v in RESULTS.values() for item in v if item[3])
         print(f"\n{ok}/{total} sesuai harapan. Log lengkap: {log}")
+        out = None
         if a.xlsx and RESULTS:
             out = write_xlsx(a.xlsx)
             if out:
                 print(f"Hasil di Excel: {out}  (pakai file ini untuk --xlsx langkah berikutnya)")
+        todo(out or a.xlsx)
+
+
+def todo(xlsx):
+    """What is still open, with the command for it."""
+    state = load_state()
+    f = f'--xlsx "{xlsx}"' if xlsx else "--xlsx <file hasil>"
+    left = []
+    qa, qb, qc = (state.get(k) or {} for k in "abc")
+    if qa and not qa.get("paidTime"):
+        left.append(f"QR A belum dibayar BCA -> setelah dibayar: {CMD} inquiry {f}\n"
+                    f"      lalu: refund {f}   lalu: refund --do partial {f}")
+    if qb and not qb.get("paidTime"):
+        left.append(f"QR B belum dibayar BCA -> setelah dibayar: {CMD} refund --do full {f}")
+    if qc and not qc.get("done"):
+        at = datetime.datetime.fromtimestamp(qc.get("made", time.time()) + 90 * 60)
+        left.append(f"QR C (No 26): BCA coba bayar setelah jam {at:%H:%M} (harus gagal), lalu:\n"
+                    f"      {CMD} inquiry --qr c {f}")
+    left.append("No 28 (notif): isi dari server website (lihat panduan), bukan dari script ini")
+    print("\nMasih terbuka:")
+    for item in left:
+        print("  - " + item)
 
 
 if __name__ == "__main__":
