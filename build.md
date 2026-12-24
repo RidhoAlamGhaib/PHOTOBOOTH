@@ -57,7 +57,7 @@ python NeoPhoto.py
 Run from the `photobooth` folder with the venv active:
 
 ```bat
-pyinstaller --noconfirm --onefile --clean --windowed --name NeoPhoto ^
+pyinstaller --noconfirm --onefile --clean --windowed --noupx --name NeoPhoto ^
   --add-data "EDSDK\Dll;EDSDK\Dll" ^
   --add-data "stickers;stickers" --add-data "foto_bareng;foto_bareng" --add-data "models;models" ^
   --hidden-import canon_edsdk --hidden-import effects --hidden-import stickers --hidden-import fotobareng ^
@@ -88,6 +88,7 @@ Why each flag:
 | Flag | Reason |
 |---|---|
 | `--windowed` | No black console window behind the booth UI. Output goes to `logs\` instead. |
+| `--noupx` | Never compress the DLLs with UPX (if UPX is installed PyInstaller uses it by itself): UPX breaks Qt's `qwindows.dll` and the exe stops with "Could not find the Qt platform plugin windows". |
 | `--add-data "EDSDK\Dll;EDSDK\Dll"` | Ships the 64-bit Canon DLLs inside the exe. Optional: without it, put `EDSDK.dll` + `EdsImage.dll` next to the exe (or in an `EDSDK\Dll` folder next to it) instead. |
 | `--hidden-import canon_edsdk` | It's imported lazily (only when `camera.source = "canon"`), so force it into the bundle. |
 | `--hidden-import stickers / fotobareng / remote_sync / beauty / looks` | The app's own modules: stickers, foto bareng, frames / products / updates from Drive, beauty, film looks. |
@@ -251,6 +252,7 @@ Menu Admin: the ADMIN button on the home screen (or tap the top-left corner 3 ti
 | `insufficientParentPermissions` | `gdrive.folder_id` is a folder made by hand in Drive; use the id from the log line `[GDRIVE] sessions go to 'NEO PHOTO Booth'`. |
 | `Unable to find the server at www.googleapis.com` | Internet / DNS on the booth PC (try DNS 8.8.8.8). Folder creation retries 3 times. |
 | `[PRINT] pywin32 not available` | `pip install pywin32` in the build venv, then rebuild. |
+| `Could not find the Qt platform plugin "windows" in ""` | Qt's `platforms\qwindows.dll` is missing or broken in the exe. 1) Rebuild with `build.bat` (it checks the DLL is in `.venv-build` and builds with `--noupx`); if it stops at the check, run the `pip install --force-reinstall pyqt5 pyqt5-qt5 PyQtWebEngine` it shows. 2) Antivirus may delete the DLL from the temp `_MEIxxxx` folder: allow the `NeoPhoto` folder and `%TEMP%`. 3) The log shows `[QT] platforms\qwindows.dll not found in: ...` with every folder it looked in, or `[QT] ignoring QT_PLUGIN_PATH=...` when another program's Qt was set in Windows. |
 | App starts then closes instantly, no window | Check `logs\` for `Uncaught exception`. For a visible console while debugging, rebuild without `--windowed`. |
 | Antivirus / SmartScreen blocks the exe | Common false positive for PyInstaller apps. Allow the `NeoPhoto` folder in Windows Security, or code-sign the exe. |
 | Frames missing / "(no frame)" | `frames\` (and each layout's `frame_dir`) must sit next to `NeoPhoto.exe`. |

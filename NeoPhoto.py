@@ -129,6 +129,44 @@ def _setup_logging():
 LOG = _setup_logging()
 
 
+def _setup_qt_plugins():
+    """Point Qt at PyQt5's own plugin folder (platforms\\qwindows.dll) before the
+    QApplication is made. Without it Qt can stop with 'Could not find the Qt platform
+    plugin "windows"': a path to another Qt left by other software (QT_PLUGIN_PATH /
+    QT_QPA_PLATFORM_PLUGIN_PATH set in Windows), or a bundle where Qt does not find
+    its folder by itself. Writes in the log where it looked when nothing is there."""
+    import importlib.util
+    roots = []
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", None) or Path(sys.executable).parent)
+        roots += [base / "PyQt5" / "Qt5" / "plugins", base / "PyQt5" / "Qt" / "plugins",
+                  base / "qt5_plugins",
+                  Path(sys.executable).parent]        # a "platforms" folder copied next to the exe
+    try:
+        spec = importlib.util.find_spec("PyQt5")
+        for loc in (spec.submodule_search_locations or []) if spec else []:
+            roots += [Path(loc) / "Qt5" / "plugins", Path(loc) / "Qt" / "plugins"]
+    except Exception:
+        pass
+    for r in roots:
+        plug = r / "platforms"
+        if plug.is_dir() and (platform.system() != "Windows" or any(plug.glob("qwindows*.dll"))):
+            r = r.resolve()
+            for k in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
+                old = _os_env.get(k)
+                if old and Path(old).resolve() not in (r, r / "platforms"):
+                    LOG.warning(f"[QT] ignoring {k}={old} (another program's Qt)")
+            _os_env["QT_PLUGIN_PATH"] = str(r)
+            _os_env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(r / "platforms")
+            return str(r)
+    LOG.error("[QT] platforms\\qwindows.dll not found in: " + "; ".join(str(r) for r in roots)
+              + " -> rebuild with build.bat (PyQt5 in .venv-build complete, no UPX)")
+    return None
+
+
+from os import environ as _os_env   # noqa: E402
+
+
 def _setup_tls():
     """Let HTTPS verify certificates the way Windows does. Python's own check
     only sees the root certificates already in the Windows store; Windows
@@ -12362,6 +12400,7 @@ def _install_exit_camera_cleanup(app, win):
 
 
 if __name__ == "__main__":
+    _setup_qt_plugins()
     # QtWebEngine (hidden browser for the website) must be set up before QApplication.
     try:
         from PyQt5.QtCore import QCoreApplication

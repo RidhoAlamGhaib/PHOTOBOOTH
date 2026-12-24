@@ -18,12 +18,20 @@ if errorlevel 1 (
   echo   .venv-build\Scripts\python.exe -m pip install mediapipe
   pause
 )
+".venv-build\Scripts\python.exe" -c "import PyQt5,pathlib,sys; r=pathlib.Path(PyQt5.__file__).parent; sys.exit(0 if list(r.glob('Qt*/plugins/platforms/qwindows.dll')) else 1)" 2>nul
+if errorlevel 1 (
+  echo PyQt5 in .venv-build has no plugins\platforms\qwindows.dll: the exe would stop with
+  echo "Could not find the Qt platform plugin windows". Reinstall it:
+  echo   .venv-build\Scripts\python.exe -m pip install --force-reinstall pyqt5 pyqt5-qt5 PyQtWebEngine
+  pause
+  exit /b 1
+)
 ".venv-build\Scripts\python.exe" tools\check_code.py
 if errorlevel 1 (
   pause
   exit /b 1
 )
-".venv-build\Scripts\python.exe" -m PyInstaller --noconfirm --onefile --clean --windowed --name NeoPhoto ^
+".venv-build\Scripts\python.exe" -m PyInstaller --noconfirm --onefile --clean --windowed --noupx --name NeoPhoto ^
   --add-data "EDSDK\Dll;EDSDK\Dll" ^
   --add-data "stickers;stickers" --add-data "foto_bareng;foto_bareng" --add-data "models;models" ^
   --hidden-import canon_edsdk --hidden-import effects --hidden-import stickers --hidden-import fotobareng --hidden-import remote_sync --hidden-import guide --hidden-import PyQt5.QtSvg --hidden-import beauty --hidden-import looks --hidden-import dnp_status --hidden-import web_bridge --hidden-import PyQt5.QtWebEngineWidgets ^
