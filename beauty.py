@@ -53,9 +53,30 @@ def _model_path():
 # Two MediaPipe APIs: the Tasks FaceLandmarker (every mediapipe version from
 # 0.10 up, needs models/face_landmarker.task) and the old solutions.face_mesh
 # (mediapipe <= 0.10.14 only). Both give the same 478 points.
+def _cpu_ok():
+    """MediaPipe's native code needs AVX2: on a CPU without it (many Celeron / Pentium
+    N-series mini PCs, old i3/i5) importing it kills the whole app with no error.
+    NEO_MEDIAPIPE=1 skips this check."""
+    if os.environ.get("NEO_MEDIAPIPE") == "1":
+        return True
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            # PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
+            return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))
+        if sys.platform.startswith("linux"):
+            with open("/proc/cpuinfo", encoding="ascii", errors="ignore") as f:
+                return " avx2" in f.read()
+    except Exception:
+        pass
+    return True
+
+
 _mp = _vision = _MESH = None
 _MODEL = None
 try:
+    if not _cpu_ok():
+        raise RuntimeError("this CPU has no AVX2 (MediaPipe would crash the app)")
     import mediapipe as _mp
     try:
         from mediapipe.tasks.python import vision as _vision

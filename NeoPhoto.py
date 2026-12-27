@@ -26,6 +26,29 @@ import traceback
 from pathlib import Path
 from functools import partial
 
+
+def _enable_crash_log():
+    """A crash inside a DLL (camera, printer, MediaPipe, Qt) ends the app without a Python
+    error. faulthandler still writes "Windows fatal exception" + the code that was running
+    into the day's log, and a [BOOT] line shows the start got this far (set up before the
+    imports below, which load those DLLs)."""
+    import faulthandler
+    import os
+    try:
+        base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
+        (base / "logs").mkdir(parents=True, exist_ok=True)
+        now = datetime.datetime.now()
+        f = open(base / "logs" / f"photobooth_{now:%Y%m%d}.log", "a", encoding="utf-8")
+        f.write(f"{now:%Y-%m-%d %H:%M:%S} [BOOT] starting (pid {os.getpid()})\n")
+        f.flush()
+        faulthandler.enable(file=f, all_threads=True)
+        return f
+    except Exception:
+        return None
+
+
+_CRASH_LOG = _enable_crash_log()      # keep open: faulthandler writes to it
+
 import cv2
 import numpy as np
 from PIL import Image
@@ -12429,6 +12452,11 @@ def _install_exit_camera_cleanup(app, win):
 
 if __name__ == "__main__":
     _setup_qt_plugins()
+    # The hidden website browser is never shown: no GPU for it (a GPU driver problem on
+    # a new PC then cannot take the app down with it).
+    if "--disable-gpu" not in _os_env.get("QTWEBENGINE_CHROMIUM_FLAGS", ""):
+        _os_env["QTWEBENGINE_CHROMIUM_FLAGS"] = (_os_env.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+                                                 + " --disable-gpu").strip()
     # QtWebEngine (hidden browser for the website) must be set up before QApplication.
     try:
         from PyQt5.QtCore import QCoreApplication
