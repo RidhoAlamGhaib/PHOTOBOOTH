@@ -14,6 +14,17 @@ Uses **PyInstaller** (one-file exe). `build.bat` does everything below in one go
   virtual env instead. The app itself doesn't need 3.14.
 - Build on Windows (same OS family as the booth PC). PyInstaller can't cross-compile.
 
+**Every booth PC (new or reinstalled), once:**
+
+| Do | Why |
+|---|---|
+| Install the **Microsoft Visual C++ 2015-2022 Redistributable (x64)** (`vc_redist.x64.exe` from Microsoft) | Canon EDSDK and Qt's `qwindows.dll` need it. Without it: `DLL load failed` for EDSDK, or `Could not find the Qt platform plugin "windows"`. |
+| Windows Security → App & browser control → **Smart App Control: Off** (Windows 11) | Clean Windows 11 installs often have it on. It blocks unsigned files such as the DLLs the exe unpacks to `%TEMP%\_MEIxxxx` at every start. On many Windows 11 versions it can only be turned back on by resetting Windows, which is fine for a booth. |
+| Windows Security → Virus & threat protection → Exclusions: the `NeoPhoto` folder and `%TEMP%` | Defender sometimes removes PyInstaller files (false positive). |
+| A Windows account whose name has only plain letters (e.g. `booth`) | The exe unpacks to `C:\Users\<name>\AppData\Local\Temp`; Qt 5 often cannot load plugins from a folder with accented / non-Latin letters. Spaces are fine. |
+| Copy the **whole** `dist\NeoPhoto` folder to `C:\NeoPhoto` (not only `NeoPhoto.exe`) | It holds `platforms\` (Qt fallback), `frames\`, `models\`, `CyStat64.dll`, `config.json`... (step 4). |
+| DNP driver + Canon camera connected, then start `NeoPhoto.exe` | Printer status and camera are read at start. |
+
 ## 2. Make a clean build environment
 
 A fresh venv keeps the exe small and proves every dependency is really installed.
@@ -29,6 +40,11 @@ pip install cryptography
 ```
 
 `cryptography` is only for the tools (`tools\bca_test.py`, `tools\make_bca_key.py`); the app works without it.
+
+`pyqt5` installs Qt itself as `pyqt5-qt5` (with `plugins\platforms\qwindows.dll`). If that install was
+cut off, the exe stops with `Could not find the Qt platform plugin "windows"`; `build.bat` checks for
+the DLL and shows the repair line:
+`.venv-build\Scripts\python.exe -m pip install --force-reinstall pyqt5 pyqt5-qt5 PyQtWebEngine`.
 
 `mediapipe`: any recent version (0.10.x or 1.x, every Python 3 version). Install it **inside** `.venv-build` (after `activate`, or `.venv-build\Scripts\python.exe -m pip install mediapipe`), not with `py -m pip`. The face model `models\face_landmarker.task` is in the repo and goes into the exe. mediapipe also installs `opencv-contrib-python`; that is fine (same `cv2`, more modules). If `import cv2` breaks after it, run `pip uninstall -y opencv-python opencv-contrib-python` then `pip install opencv-contrib-python`.
 
@@ -118,6 +134,12 @@ Without `--onefile` you get `dist\NeoPhoto\NeoPhoto.exe` + an `_internal\` folde
 `camera.edsdk_dll_dir` in `config.json` overrides all of this. A relative path there is taken from
 the exe's folder. If nothing is found, the error lists every folder it searched.
 
+**Where the app looks for Qt's `platforms\qwindows.dll`** (first hit wins): the bundle
+(`_MEIxxxx\PyQt5\Qt5\plugins`), then a `platforms\` folder next to the exe (`build.bat` copies one
+there). A `QT_PLUGIN_PATH` / `QT_QPA_PLATFORM_PLUGIN_PATH` set in Windows by another program's Qt is
+ignored. If the DLL is found but cannot load, the log says why (`[QT] Windows cannot load ...`,
+missing Visual C++ runtime, non-ASCII folder); if it is nowhere, `[QT] ... not found in: ...`.
+
 ## 4. Copy the runtime files next to the exe
 
 When frozen, the app reads and writes everything **next to `NeoPhoto.exe`**, not inside the bundle.
@@ -133,6 +155,7 @@ xcopy /E /I /Y stickers dist\NeoPhoto\stickers
 xcopy /E /I /Y foto_bareng dist\NeoPhoto\foto_bareng
 copy /Y CyStat64.dll dist\NeoPhoto\
 copy /Y config.json dist\NeoPhoto\
+.venv-build\Scripts\python.exe -c "import PyQt5,pathlib,shutil; r=pathlib.Path(PyQt5.__file__).parent; p=next(r.glob('Qt*/plugins/platforms')); shutil.copytree(p, 'dist/NeoPhoto/platforms', dirs_exist_ok=True)"
 ```
 
 (Without `--onefile` the exe is already in `dist\NeoPhoto\`; skip the first two lines.)
@@ -148,6 +171,9 @@ Copy these too **if you have them**:
 | `frames\` | Frame overlays per layout | Always |
 | `models\` | Face detector for Spotlight / Big Eyes / Big Head effects | Always (without it those effects fall back to a weaker detector) |
 | `CyStat64.dll` | DNP status library (64-bit): paper left + printer status on the home screen | Always (in the repo) |
+| `platforms\` | Qt's window plugin (`qwindows.dll`), copied from the build venv | Always: fallback when the one inside the exe is missing or blocked |
+| `mati_malam.bat`, `pasang_jadwal_mati.bat`, `hapus_jadwal_mati.bat` | Nightly shutdown: run `pasang_jadwal_mati.bat` once per booth (Task Scheduler closes NeoPhoto, then the PC) | Optional |
+| `pasang_update_manual.bat` | Puts a new exe in by hand (`NeoPhoto-baru.exe` next to it) on booths whose app update is too old | Only for old booths |
 | `config.json` | All settings | Always (if missing, the app writes defaults on first run) |
 | `client_secret.json` | Google OAuth client | Drive upload, products, app updates |
 | `oauth_token.json` | Saved Google login (Menu Admin → Login Google Drive on one booth, then copy to all) | Drive upload, products, app updates |
@@ -159,7 +185,9 @@ Copy these too **if you have them**:
 | `backgrounds\` | Pictures for the per-step backgrounds (Settings > Tampilan) | Only if you use picture backgrounds |
 | `session_stats.json` | Session counter | Only if you want to keep the old count |
 
-`captures\` and `logs\` are created automatically.
+`captures\` and `logs\` are created automatically, and so are `pending_sessions.json` (sessions not
+uploaded yet), `pending_softfile.json`, `paper_roll.json` (last sheet count, to see a new roll) and
+`webdata\` (the hidden browser's cookies).
 
 Final layout on the booth PC:
 
@@ -168,7 +196,10 @@ NeoPhoto\
 ├─ NeoPhoto.exe
 ├─ _internal\            <- only without --onefile (don't touch)
 ├─ EDSDK.dll, EdsImage.dll  <- only if you didn't bundle them with --add-data
-├─ config.json
+├─ config.json           (settings; err.count = sheets printed through the backup website)
+├─ platforms\            (Qt fallback: qwindows.dll)
+├─ CyStat64.dll          (DNP paper / printer status)
+├─ mati_malam.bat, pasang_jadwal_mati.bat, hapus_jadwal_mati.bat, pasang_update_manual.bat
 ├─ client_secret.json    (Drive, products, updates)
 ├─ oauth_token.json      (Drive login, same file on every booth)
 ├─ frames\
@@ -178,7 +209,9 @@ NeoPhoto\
 ├─ foto_bareng\         (optional: your own foto bareng sets)
 ├─ backgrounds\         (optional: background pictures)
 ├─ captures\             (auto)
-├─ logs\                 (auto)
+├─ logs\                 (auto: only problems, plus one [START] line per start)
+├─ webdata\              (auto: hidden browser for the website)
+├─ paper_roll.json, pending_sessions.json, pending_softfile.json  (auto)
 ├─ products_central.json (auto: shared product list from Drive)
 └─ _update\              (auto: last update + previous exe for rollback)
 ```
@@ -189,8 +222,14 @@ app updates replace `NeoPhoto.exe` in place.
 ## 5. One-click rebuild: `build.bat`
 
 `build.bat` is in the repo. Double-click it (or run `.\build.bat` in PowerShell; it runs in
-CMD, so the PowerShell script policy doesn't matter). It checks that `.venv-build` has every
-package, builds, and copies the runtime files into `dist\NeoPhoto\`.
+CMD, so the PowerShell script policy doesn't matter). In order it:
+
+1. checks that `.venv-build` has every package (stops with the `pip install` line if not), and warns
+   when mediapipe is missing (beauty off);
+2. checks that PyQt5 in `.venv-build` has `plugins\platforms\qwindows.dll` (stops with the repair line);
+3. runs `tools\check_code.py`;
+4. builds with the command of step 3 (`--onefile --windowed --noupx`);
+5. copies the runtime files of step 4 into `dist\NeoPhoto\`, `platforms\` and the `.bat` tools included.
 
 `config.json` and `oauth_token.json` are copied only if `dist\NeoPhoto\` doesn't have them
 yet, so settings you made there survive a rebuild. `captures\` and `logs\` are kept too.
@@ -211,15 +250,16 @@ then open the newest `logs\photobooth_YYYYMMDD.log`:
 
 | Check | Log line you want |
 |---|---|
-| Right version + folder | `[START] NeoPhoto 2026.12.x \| Python ... \| ...\NeoPhoto` |
+| Right version + folder | `[START] NeoPhoto 2026.12.23 \| Python ... \| ...\NeoPhoto` (no `[QT]` line = Qt fine) |
 | Config loaded | `[CONFIG] OK loaded from ...\config.json` |
 | Canon | `[CAMERA] source=canon`, `[CANON] session opened`, `[CANON] live view -> PC` |
 | Fonts | `[FONT] ui='Nunito' display='Fredoka'` |
-| Stickers | `[STICKER] reading ...\stickers\stickers.json`, then `[STICKER] 8 sticker(s): pita, kucing, ...` |
+| Stickers | `[STICKER] reading ...\stickers\stickers.json`, then `[STICKER] 71 sticker(s): pita, pita_putih, ...` |
 | Foto bareng | `[FOTOBARENG] ...\foto_bareng: 1 set(s) geng_kucing` |
 | Beauty | `[BEAUTY] ready: mediapipe ..., FaceLandmarker ...face_landmarker.task`. `MediaPipe not available` = mediapipe missing from the build venv: install it there and rebuild. `model not found` = `models\face_landmarker.task` missing. |
 | HTTPS | `[TLS] using the Windows certificate store (truststore)` |
 | Website DB | `[DB] uploaded session ...` |
+| Backup website | Only while it is used: `[WEB] now using backup site: ...`, `[COUPON] ...: found on the backup site`, `[ERR] err.count +N = M (...)`; a new paper roll: `[ERR] new paper roll (...): err.count M -> 0` |
 | Drive | `[GDRIVE] subfolder created: https://drive.google.com/...` |
 | Print | `[PRINT] copy 1/1 sent` (`NOT printed` = failed) |
 | Individual photos | `[INDIV] saved 6/6 to ...\captures\SESSION_...; 4 for Drive (picked)` |
@@ -252,8 +292,8 @@ Menu Admin: the ADMIN button on the home screen (or tap the top-left corner 3 ti
 | `insufficientParentPermissions` | `gdrive.folder_id` is a folder made by hand in Drive; use the id from the log line `[GDRIVE] sessions go to 'NEO PHOTO Booth'`. |
 | `Unable to find the server at www.googleapis.com` | Internet / DNS on the booth PC (try DNS 8.8.8.8). Folder creation retries 3 times. |
 | `[PRINT] pywin32 not available` | `pip install pywin32` in the build venv, then rebuild. |
-| `Could not find the Qt platform plugin "windows" in ""` | Qt's `platforms\qwindows.dll` is missing or broken in the exe. 1) Rebuild with `build.bat` (it checks the DLL is in `.venv-build` and builds with `--noupx`); if it stops at the check, run the `pip install --force-reinstall pyqt5 pyqt5-qt5 PyQtWebEngine` it shows. 2) Antivirus may delete the DLL from the temp `_MEIxxxx` folder: allow the `NeoPhoto` folder and `%TEMP%`. 3) The log shows `[QT] platforms\qwindows.dll not found in: ...` with every folder it looked in, or `[QT] ignoring QT_PLUGIN_PATH=...` when another program's Qt was set in Windows. |
-| App starts then closes instantly, no window | Check `logs\` for `Uncaught exception`. For a visible console while debugging, rebuild without `--windowed`. |
+| `Could not find the Qt platform plugin "windows" in ""` | Qt cannot use `platforms\qwindows.dll`. `in ""` with nothing between the quotes = no plugin folder was set: an exe older than 2026.12.23, or a newer one that found `qwindows.dll` nowhere (log: `[QT] ... not found in: ...`). A folder between the quotes = found but not loadable (log: `[QT] Windows cannot load ...`). In this order: 1) rebuild with `build.bat` (Qt check, `--noupx`) and copy the **whole** `dist\NeoPhoto` folder, `platforms\` included; 2) install the Visual C++ 2015-2022 Redistributable (x64); 3) Smart App Control off + Defender exclusions for the `NeoPhoto` folder and `%TEMP%`; 4) a Windows account name with plain letters only. The log's `[QT]` lines say which one it is. On the build PC, `.venv-build\Scripts\python.exe tools\cek_qt.py C:\NeoPhoto` shows the Python / PyQt5 in use, where the DLL is, Qt paths set by other programs and the booth log's `[START]` / `[QT]` lines. |
+| App starts then closes instantly, no window | Check `logs\` for `Uncaught exception` / `[QT]`. For everything in the log start it with `--log-semua`; for a visible console while debugging, rebuild without `--windowed`. |
 | Antivirus / SmartScreen blocks the exe | Common false positive for PyInstaller apps. Allow the `NeoPhoto` folder in Windows Security, or code-sign the exe. |
 | Frames missing / "(no frame)" | `frames\` (and each layout's `frame_dir`) must sit next to `NeoPhoto.exe`. |
 
@@ -269,8 +309,11 @@ Menu Admin: the ADMIN button on the home screen (or tap the top-left corner 3 ti
 4. On each booth: Menu Admin → Update Aplikasi → Update sekarang (only from the home screen, no
    customer). Rollback: close the app, copy `_update\NeoPhoto.prev.exe` over `NeoPhoto.exe`.
 
-Only `NeoPhoto.exe` is replaced. Booths older than 2026.12.2 have no update button: copy the new
-`NeoPhoto.exe` by hand once (keep `config.json`, `captures\`, `logs\`, `oauth_token.json`).
+Only `NeoPhoto.exe` is replaced (`platforms\`, `config.json`, `err.count`... stay). Booths older than
+2026.12.2 have no update button: put the new exe next to the old one as `NeoPhoto-baru.exe` and run
+`pasang_update_manual.bat`, or copy it by hand once (keep `config.json`, `captures\`, `logs\`,
+`oauth_token.json`). A booth without `platforms\` next to the exe (set up before 2026.12.23): copy that
+folder from `dist\NeoPhoto` once.
 
 **No rebuild needed for:**
 - Settings: Menu Admin → Setting.
