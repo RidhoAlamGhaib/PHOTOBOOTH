@@ -320,6 +320,8 @@ def make_qr(tok, key, record_no=None):
           "amount": body["amount"]["value"], "qrContent": out.get("qrContent"), "at": now_ts(),
           "made": time.time()}
     state = load_state()
+    if state.get(key):                    # keep the old one: BCA may have paid that one
+        state["history"] = (state.get("history") or [])[-29:] + [dict(state[key], key=key)]
     state[key] = qr
     save_state(state)
     png = LOGS / f"bca_sit_qr_{key.upper()}.png"
@@ -420,9 +422,62 @@ def refund_info(out):
     return info.get("refundInfo") or out.get("refundInfo") or {}
 
 
+def known_qrs(key):
+    """Earlier QRs of this kind, newest first: the state's history plus every QR the
+    logs in the results folder show (a QR made by an older version or another run)."""
+    low, high = QRS[key][2]
+    found = [q for q in (load_state().get("history") or []) if q.get("key") == key]
+    for log in sorted(LOGS.glob("bca_sit_*.log"), key=lambda f: f.stat().st_mtime):
+        try:
+            chunks = log.read_text(encoding="utf-8", errors="replace").split("=" * 78)
+        except OSError:
+            continue
+        for ch in chunks:
+            if "qr-mpm-generate" not in ch or "-" * 78 not in ch:
+                continue
+            req, resp = ch.split("-" * 78, 1)
+            try:
+                body = json.loads(req.strip().split("\n\n", 1)[1])
+                out = json.loads(resp.strip().split("\n", 1)[1])
+                amount = float(body["amount"]["value"])
+            except (ValueError, KeyError, IndexError, TypeError):
+                continue
+            ts = next((l.split(": ", 1)[1] for l in req.splitlines() if l.startswith("X-TIMESTAMP: ")), "")
+            if str(out.get("responseCode")) == "2004700" and low <= amount <= high and out.get("referenceNo"):
+                found.append({"referenceNo": out["referenceNo"], "partnerReferenceNo": body["partnerReferenceNo"],
+                              "amount": body["amount"]["value"], "at": ts, "key": key})
+    seen, out = set(), []
+    for q in sorted(found, key=lambda q: str(q.get("at") or ""), reverse=True):
+        if q.get("referenceNo") and q["referenceNo"] not in seen:
+            seen.add(q["referenceNo"])
+            out.append(q)
+    return out
+
+
+def find_paid(tok, key):
+    """The current QR `key` is not paid: is an earlier one? (BCA paid a QR, then
+    'generate' ran again and made a new one.) Makes the paid one the current QR."""
+    state = load_state()
+    cur = state.get(key) or {}
+    for q in known_qrs(key)[:15]:
+        if q["referenceNo"] == cur.get("referenceNo"):
+            continue
+        _, out, _, _ = call(P_QUERY, tok, inq_body(q["referenceNo"], q["partnerReferenceNo"]))
+        if str(out.get("latestTransactionStatus", "")) in ("00", "04"):
+            print(f"  {QRS[key][0]} terakhir belum dibayar, tapi {QRS[key][0]} lama {rupiah(q['amount'])} "
+                  f"(dibuat {q.get('at') or '?'}, referenceNo {q['referenceNo']}) SUDAH dibayar: inquiry pakai itu.")
+            state["history"] = (state.get("history") or [])[-29:] + ([dict(cur, key=key)] if cur else [])
+            state[key] = {k: v for k, v in q.items() if k != "key"}
+            save_state(state)
+            return q
+    return None
+
+
 def run_inquiry(tok, ref=None, pref=None, key="a"):
     """Inquiry on QR `key`: a = No 1-7, 9, 19 or 24 and 25; b = No 22 (after refund); c = No 26."""
     print(f"\nInquiry (service code 51), {QRS[key][0]}")
+    if key in ("a", "b") and not ref and not paid_now(tok, key):
+        find_paid(tok, key)
     qr = load_state().get(key) or {}
     ref = ref or qr.get("referenceNo")
     pref = pref or qr.get("partnerReferenceNo")
