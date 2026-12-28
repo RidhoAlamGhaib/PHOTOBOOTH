@@ -473,6 +473,34 @@ def find_paid(tok, key):
     return None
 
 
+# SNAP latestTransactionStatus
+STATUS_TEXT = {"00": "SUDAH DIBAYAR", "01": "baru dibuat", "02": "sedang dibayar", "03": "belum dibayar",
+               "04": "dibayar lalu di-refund", "05": "dibatalkan", "06": "gagal / kedaluwarsa",
+               "07": "tidak ditemukan"}
+
+
+def check_all(tok):
+    """Status at BCA of every QR this folder knows (state + logs). Nothing goes to the Excel."""
+    state = load_state()
+    rows = []
+    for key in "abc":
+        cur = state.get(key) or {}
+        qrs = known_qrs(key)
+        if cur.get("referenceNo") and cur["referenceNo"] not in {q["referenceNo"] for q in qrs}:
+            qrs.insert(0, dict(cur, key=key))
+        for q in qrs[:15]:
+            _, out, _, _ = call(P_QUERY, tok, inq_body(q["referenceNo"], q["partnerReferenceNo"]))
+            code = str(out.get("latestTransactionStatus", "") or "")
+            text = STATUS_TEXT.get(code) or f"{out.get('responseCode')} {out.get('responseMessage')}"
+            mark = "  <- dipakai inquiry" if q["referenceNo"] == cur.get("referenceNo") else ""
+            rows.append(f"  {QRS[key][0]}  {rupiah(q['amount']):>9}  dibuat {str(q.get('at') or '?')[:19]:19}  "
+                        f"{text}{' ' + str(out.get('paidTime')) if out.get('paidTime') else ''}{mark}")
+    print("\nStatus semua QR di BCA (nominal, jam dibuat, status):")
+    print("\n".join(rows) or "  (belum ada QR di folder ini)")
+    print("\nQR yang dibayar tim BCA harus muncul 'SUDAH DIBAYAR'. Tidak ada? Tanyakan ke BCA nominal\n"
+          "dan jam QR yang mereka bayar: bisa QR dari run lain / PC lain, atau pembayarannya belum masuk.")
+
+
 def run_inquiry(tok, ref=None, pref=None, key="a"):
     """Inquiry on QR `key`: a = No 1-7, 9, 19 or 24 and 25; b = No 22 (after refund); c = No 26."""
     print(f"\nInquiry (service code 51), {QRS[key][0]}")
@@ -731,7 +759,7 @@ def find_xlsx(name):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=("semua", "generate", "inquiry", "refund"))
+    ap.add_argument("step", choices=("semua", "generate", "inquiry", "refund", "cek"))
     ap.add_argument("--wait", type=int, default=60, help="semua: menit menunggu QR dibayar (default 60)")
     ap.add_argument("--xlsx", help="file Excel skenario BCA (atau hasil langkah sebelumnya); "
                                    "'baru' = SIT_hasil_*.xlsx paling baru di folder hasil")
@@ -781,6 +809,8 @@ def main():
             run_generate(tok)
         elif a.step == "inquiry":
             run_inquiry(tok, a.ref, a.pref, a.qr)
+        elif a.step == "cek":
+            check_all(tok)
         else:
             run_refund(tok, a.do)
     finally:
