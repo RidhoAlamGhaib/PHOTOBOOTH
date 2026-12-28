@@ -33,4 +33,5 @@ JALANKAN UAT
 KEAMANAN
 - kunci_bca.txt dan private_key.pem = kunci rahasia. Jangan dikirim ke siapa pun,
   jangan di-upload, hapus folder ini dari PC kantor kalau UAT sudah selesai.
-- Log dan Excel hasil sudah disamarkan (token, Client ID, Client Secret dipotong).
+- Di log dan Excel hasil, Client ID dan Client Secret dipotong. Access token dan
+  X-SIGNATURE ditulis lengkap (diminta BCA); token itu kedaluwarsa sendiri dalam 15 menit.

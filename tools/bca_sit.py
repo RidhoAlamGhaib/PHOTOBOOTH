@@ -2,7 +2,8 @@
 Reguler" that WE send to BCA (Generate, Inquiry, Refund), checks each answer against
 the expected response code, and writes the request / response / result into a copy
 of BCA's Excel file. Keys come from NeoPhoto.py (BCA_*), nothing secret is printed:
-tokens and signatures are shortened in the log and the Excel.
+the access token and X-SIGNATURE are written in full (BCA checks them), only the Client
+ID and Client Secret are shortened in the log and the Excel.
 
 Three QRs are made, each with its own amount (logs\\bca_sit_qr_A/B/C.png):
     QR A  paid by BCA: No 8, 9, 19 (and 24 before it is paid), refunds No 32-43
@@ -182,10 +183,10 @@ def hmac_sig(path, token, body_text, ts, secret=None):
 
 def send(path, body, headers):
     global LOG_LINES
-    """POST; returns (status, json, request text, response text) - texts masked."""
+    """POST; returns (status, json, request text, response text). Headers in full (BCA
+    asked for the whole access token and X-SIGNATURE); Client ID / Secret shortened."""
     body_text = json.dumps(body, separators=(",", ":"))
-    shown = {k: (f"{v[:10]}…{v[-6:]}" if k == "X-SIGNATURE" and len(v) > 20 else v) for k, v in headers.items()}
-    req_text = f"POST {BASE}{path}\n" + "\n".join(f"{k}: {v}" for k, v in shown.items()) + f"\n\n{body_text}"
+    req_text = f"POST {BASE}{path}\n" + "\n".join(f"{k}: {v}" for k, v in headers.items()) + f"\n\n{body_text}"
     req = urllib.request.Request(BASE + path, data=body_text.encode(), method="POST",
                                  headers=dict(headers, **{"Content-Type": "application/json"}))
     started = time.time()
@@ -218,8 +219,7 @@ def token():
     tok = out.get("accessToken")
     if not tok:
         sys.exit(f"Access token gagal: HTTP {st} {out.get('responseCode')} {out.get('responseMessage')}")
-    MASK[tok] = "access token"
-    return tok
+    return tok           # not masked: BCA wants the whole token in the request headers
 
 
 def call(path, tok, body, *, ts=None, ext=None, partner=None, channel=None, bearer=None,
