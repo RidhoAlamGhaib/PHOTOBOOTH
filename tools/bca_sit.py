@@ -358,7 +358,13 @@ def common(path, sc, tok, make_body, service):
     if "amount" in body7:
         body7["amount"]["value"] = f"{random.randint(5001, 5999)}.00"   # not the amount of QR A/B/C
     call(path, tok, body7, ext=ext)
-    st, out, rq, rs = call(path, tok, body7, ext=ext)
+    body7b = json.loads(json.dumps(body7))
+    if "partnerReferenceNo" in body7b:
+        # Generate: a NEW QR (own partnerReferenceNo and amount), only the X-EXTERNAL-ID is
+        # the same. With the same body BCA answers 4094701 "Duplicate partnerReferenceNo".
+        body7b["partnerReferenceNo"] = pref_no()
+        body7b["amount"]["value"] = f"{random.randint(6001, 6999)}.00"
+    st, out, rq, rs = call(path, tok, body7b, ext=ext)
     record(7, pre + "X-EXTERNAL-ID dipakai ulang", f"409{sc}00", st, out, rq, rs)
 
 
