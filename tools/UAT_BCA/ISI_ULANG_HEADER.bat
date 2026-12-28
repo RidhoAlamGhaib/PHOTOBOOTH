@@ -13,6 +13,13 @@ if not exist bca_sit.py (
   pause
   exit /b 1
 )
+findstr /C:"full-headers" bca_sit.py >nul
+if errorlevel 1 (
+  echo bca_sit.py di folder ini MASIH VERSI LAMA: token dan signature akan terpotong.
+  echo Ganti dengan tools\bca_sit.py yang terbaru dari repo, lalu coba lagi.
+  pause
+  exit /b 1
+)
 py -m pip install -q openpyxl qrcode[pil] cryptography
 echo.
 echo [1/2] Generate (No 1-8, 10-18)...

@@ -23,6 +23,13 @@ if "%~1"=="" (
   pause
   exit /b 1
 )
+findstr /C:"full-headers" bca_sit.py >nul
+if errorlevel 1 (
+  echo bca_sit.py di folder ini MASIH VERSI LAMA: token dan signature akan terpotong.
+  echo Ganti dengan tools\bca_sit.py yang terbaru dari repo, lalu coba lagi.
+  pause
+  exit /b 1
+)
 echo Menyiapkan modul Python (sekali saja, butuh internet)...
 py -m pip install -q openpyxl qrcode[pil] cryptography
 py bca_sit.py semua --wait 120 --xlsx "%~1"

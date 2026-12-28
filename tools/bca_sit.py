@@ -149,6 +149,7 @@ P_QUERY = S.get("BCA_PATH_QUERY", "/openapi/v1.0/qr/qr-mpm-query")
 P_REFUND = "/openapi/v1.0/qr/qr-mpm-refund"
 
 LOG_LINES = []
+SIT_VERSION = "2026.12.28-full-headers"   # access token + X-SIGNATURE written in full
 MASK = {}           # secret value -> label
 RESULTS = {}        # scenario no -> list of (label, request text, response text, ok)
 
@@ -674,6 +675,7 @@ def main():
                  "BCA_TERMINAL_ID dan BCA_PARTNER_ID di NeoPhoto.py dulu")
     MASK.update({CID: "Client ID", SECRET: "Client Secret"})
     LOGS.mkdir(exist_ok=True)
+    print(f"bca_sit {SIT_VERSION}: Authorization dan X-SIGNATURE ditulis LENGKAP (tanpa dipotong)")
     print(f"server {BASE}   merchant {MID}   terminal {TID}   partner {PARTNER}   channel {CHANNEL}")
     tok = token()
 
