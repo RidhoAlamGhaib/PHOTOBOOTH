@@ -658,11 +658,28 @@ def write_xlsx(src):
     return out
 
 
+def find_xlsx(name):
+    """--xlsx as typed, else next to this script, else in its results folder; "baru" =
+    the newest SIT_hasil_*.xlsx there (so it works from any folder)."""
+    if str(name).strip().lower() in ("baru", "terbaru", "latest"):
+        found = sorted(LOGS.glob("SIT_hasil_*.xlsx"), key=lambda f: f.stat().st_mtime)
+        if not found:
+            sys.exit(f"Belum ada SIT_hasil_*.xlsx di {LOGS}")
+        return str(found[-1])
+    p = Path(name)
+    for cand in (p, HERE / p, LOGS / p.name):
+        if cand.exists():
+            return str(cand)
+    sys.exit(f"File Excel tidak ditemukan: {name}\n  dicari di: {Path.cwd() / p}, {HERE / p}, "
+             f"{LOGS / p.name}\n  Pakai --xlsx baru untuk hasil paling baru di {LOGS}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", choices=("semua", "generate", "inquiry", "refund"))
     ap.add_argument("--wait", type=int, default=60, help="semua: menit menunggu QR dibayar (default 60)")
-    ap.add_argument("--xlsx", help="file Excel skenario BCA (atau hasil langkah sebelumnya)")
+    ap.add_argument("--xlsx", help="file Excel skenario BCA (atau hasil langkah sebelumnya); "
+                                   "'baru' = SIT_hasil_*.xlsx paling baru di folder hasil")
     ap.add_argument("--do", choices=("negative", "partial", "full"), default="negative",
                     help="refund: negative = field salah (tanpa refund), partial = No 32, 37, 38, full = No 31 + 22")
     ap.add_argument("--qr", choices=("a", "b", "c"), default="a",
@@ -675,6 +692,9 @@ def main():
                  "BCA_TERMINAL_ID dan BCA_PARTNER_ID di NeoPhoto.py dulu")
     MASK.update({CID: "Client ID", SECRET: "Client Secret"})
     LOGS.mkdir(exist_ok=True)
+    if a.xlsx:
+        a.xlsx = find_xlsx(a.xlsx)
+        print(f"Excel: {a.xlsx}")
     print(f"bca_sit {SIT_VERSION}: Authorization dan X-SIGNATURE ditulis LENGKAP (tanpa dipotong)")
     print(f"server {BASE}   merchant {MID}   terminal {TID}   partner {PARTNER}   channel {CHANNEL}")
     tok = token()
