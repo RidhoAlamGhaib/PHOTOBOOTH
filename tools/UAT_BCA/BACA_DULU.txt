@@ -30,6 +30,11 @@ JALANKAN UAT
    tinggal disalin ke cmd di folder ini).
 5. Kirim SIT_hasil_*.xlsx paling baru + bca_sit_*.log dari folder hasil ke BCA.
 
+BCA MINTA TOKEN / SIGNATURE LENGKAP
+  Tarik file SIT_hasil_*.xlsx ke ISI_ULANG_HEADER.bat: No 1-8, 10-18, 24, 25 diisi ulang
+  dengan Authorization dan X-SIGNATURE lengkap (tanpa pembayaran). Kirim file SIT_hasil
+  paling baru yang disebut di akhir.
+
 KEAMANAN
 - kunci_bca.txt dan private_key.pem = kunci rahasia. Jangan dikirim ke siapa pun,
   jangan di-upload, hapus folder ini dari PC kantor kalau UAT sudah selesai.
