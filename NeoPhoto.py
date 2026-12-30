@@ -2162,7 +2162,10 @@ def _install_restyle():
 def enable_touch_scroll(area):
     """Drag-to-scroll with a finger (or the mouse) anywhere in a QScrollArea, not
     only on its thin scrollbar. A short tap still clicks the button under it; once
-    the finger moves, it scrolls instead. No rubber-band bounce at the ends."""
+    the finger moves, it scrolls instead. No rubber-band bounce at the ends.
+    NEO_NO_TOUCHSCROLL=1 leaves it off (finding a crash)."""
+    if _os_env.get("NEO_NO_TOUCHSCROLL") == "1":
+        return
     vp = area.viewport()
     QScroller.grabGesture(vp, QScroller.LeftMouseButtonGesture)
     sc = QScroller.scroller(vp)
@@ -4058,7 +4061,10 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(90 * 1000, self._run_softfile_cleanup)
         QTimer.singleShot(1500, self._report_update_result)
         # Face model for stickers / beauty: load it in the background now.
-        QTimer.singleShot(3000, lambda: threading.Thread(target=beauty.warm_up, daemon=True).start())
+        if _os_env.get("NEO_NO_BEAUTY") == "1":
+            LOG.warning("[BEAUTY] NEO_NO_BEAUTY=1: face model not loaded at start")
+        else:
+            QTimer.singleShot(3000, lambda: threading.Thread(target=beauty.warm_up, daemon=True).start())
         # Website connection: hidden browser (BOOTH_SITE_URL) or plain HTTPS (SESSIONS_URL).
         self.web_bridge = None
         self._db_flushing = False
@@ -12553,7 +12559,10 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     _setup_fonts(app)
     _install_restyle()
-    _apply_ui_scaling(app)
+    if _os_env.get("NEO_NO_UISCALE") == "1":
+        LOG.warning("[UI] NEO_NO_UISCALE=1: no scaling for a small screen")
+    else:
+        _apply_ui_scaling(app)
     win = MainWindow()
     _install_exit_camera_cleanup(app, win)
     code = app.exec_()
