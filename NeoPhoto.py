@@ -98,7 +98,6 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, QColor,
                          QLinearGradient, QRadialGradient, QBrush, QFontDatabase,
                          QRegExpValidator, QPen)
-from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
 APP_VERSION = "2026.12.30"
@@ -2469,12 +2468,18 @@ TWEMOJI = {
 TWEMOJI_BASE = "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72"
 
 
-class IconLoader:
+class IconLoader(QObject):
+    """Twemoji icons, downloaded once with urllib in a thread and kept in icon_cache/.
+    Not Qt's QNetworkAccessManager: on some PCs its network watcher (the WiFi "bearer"
+    plugin) or Qt's own OpenSSL loading crashed the app in Qt5Core right after start."""
+    _got = pyqtSignal(str, bytes)
+
     def __init__(self, parent_qobject):
-        self.nam = QNetworkAccessManager(parent_qobject)
-        self.nam.finished.connect(self._on_finished)
+        super().__init__(parent_qobject)
+        self._got.connect(self._on_data)
         self.cache = {}
         self.pending = {}
+        self.dir = BASE_DIR / "icon_cache"
 
     def request(self, key, size_px, callback):
         cp = TWEMOJI.get(key)
@@ -2486,17 +2491,32 @@ class IconLoader:
             return
         first_time = cp not in self.pending
         self.pending.setdefault(cp, []).append((callback, size_px))
-        if first_time:
-            url = f"{TWEMOJI_BASE}/{cp}.png"
-            req = QNetworkRequest(QUrl(url))
-            req.setAttribute(QNetworkRequest.RedirectPolicyAttribute, QNetworkRequest.NoLessSafeRedirectPolicy)
-            req.setAttribute(QNetworkRequest.User, cp)
-            self.nam.get(req)
+        if not first_time:
+            return
+        f = self.dir / f"{cp}.png"
+        try:
+            data = f.read_bytes() if f.exists() else b""
+        except OSError:
+            data = b""
+        if data:
+            QTimer.singleShot(0, lambda: self._on_data(cp, data))
+        else:
+            threading.Thread(target=self._fetch, args=(cp,), daemon=True).start()
 
-    def _on_finished(self, reply):
-        cp = reply.request().attribute(QNetworkRequest.User)
-        data = bytes(reply.readAll())
-        reply.deleteLater()
+    def _fetch(self, cp):
+        data = b""
+        try:
+            import urllib.request
+            with urllib.request.urlopen(f"{TWEMOJI_BASE}/{cp}.png", timeout=15) as r:
+                data = r.read()
+            if data:
+                self.dir.mkdir(exist_ok=True)
+                (self.dir / f"{cp}.png").write_bytes(data)
+        except Exception as e:
+            LOG.info(f"[ICON] {cp} not downloaded: {e}")
+        self._got.emit(cp, data)            # queued to the UI thread
+
+    def _on_data(self, cp, data):
         if not data:
             self.pending.pop(cp, None)
             return
