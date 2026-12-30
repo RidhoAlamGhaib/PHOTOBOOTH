@@ -29,7 +29,7 @@ set "BARU="
 for /f "delims=" %%f in ('dir /b /o-d hasil\SIT_hasil_*.xlsx 2^>nul') do if not defined BARU set "BARU=hasil\%%f"
 if not defined BARU goto gagal
 echo.
-echo [2/2] Inquiry (No 1-7, 24, 25)...
+echo [2/2] Inquiry (No 24, 25; No 9 + 19 kalau QR A sudah dibayar)...
 py bca_sit.py inquiry --xlsx "%BARU%"
 if errorlevel 1 goto gagal
 set "BARU="

@@ -17,7 +17,7 @@ Three QRs are made, each with its own amount (logs\\bca_sit_qr_A/B/C.png):
     py tools\\bca_sit.py generate --xlsx Skenario.xlsx
         No 1-8 and 10-18 for Generate QR, and makes QR A, B, C.
     py tools\\bca_sit.py inquiry --xlsx logs\\SIT_hasil_....xlsx
-        No 1-7 for Inquiry, QR A: paid = No 9 + 19, unpaid = No 24; No 25.
+        QR A: paid = No 9 + 19, unpaid = No 24; No 25. (No 1-7 "Any Service": Generate only.)
         --qr b: No 22 (after the full refund); --qr c: No 26 (expired QR).
     py tools\\bca_sit.py refund --xlsx ...                (after BCA paid QR A)
         No 33-36, 39-43: refund requests with one field wrong (nothing is refunded).
@@ -502,7 +502,7 @@ def check_all(tok):
 
 
 def run_inquiry(tok, ref=None, pref=None, key="a"):
-    """Inquiry on QR `key`: a = No 1-7, 9, 19 or 24 and 25; b = No 22 (after refund); c = No 26."""
+    """Inquiry on QR `key`: a = No 9, 19 or 24 and 25; b = No 22 (after refund); c = No 26."""
     print(f"\nInquiry (service code 51), {QRS[key][0]}")
     if key in ("a", "b") and not ref and not paid_now(tok, key):
         find_paid(tok, key)
@@ -531,7 +531,7 @@ def run_inquiry(tok, ref=None, pref=None, key="a"):
                    also=lambda o: float((refund_info(o).get("availableAmount") or {}).get("value") or 0) == 0)
         return status in ("00", "04")
     else:
-        common(P_QUERY, "51", tok, lambda: inq_body(ref, pref), "Inquiry")
+        # No 1-7 ("Any Service") are tested on Generate only, as BCA asked.
         st, out, rq, rs = call(P_QUERY, tok, inq_body(ref, pref))
         status = str(out.get("latestTransactionStatus", ""))
         if status in ("00", "04"):     # 04: paid, and (partly) refunded since
