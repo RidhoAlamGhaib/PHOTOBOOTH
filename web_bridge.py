@@ -29,15 +29,6 @@ import time
 from PyQt5.QtCore import QObject, QTimer, QUrl
 
 LOG = logging.getLogger("web_bridge")
-STEP = None          # NeoPhoto's start-up [STEP] logger (set by the app)
-
-
-def _step(msg):
-    if STEP is not None:
-        try:
-            STEP(msg)
-        except Exception:
-            pass
 
 try:
     from PyQt5.QtCore import Qt
@@ -103,13 +94,11 @@ class WebBridge(QObject):
         self._load_failures = 0
         # The anti-bot script rejects a page without a window (outerWidth/Height = 0,
         # "zeroOuterDimensions"). Give it a real 1280x800 window that is never drawn.
-        _step("web: creating the hidden QWebEngineView")
         self.view = QWebEngineView()
         self.view.setPage(self.page)
         self.view.setAttribute(Qt.WA_DontShowOnScreen, True)
         self.view.resize(1280, 800)
         self.view.show()
-        _step("web: hidden view shown")
 
     @property
     def bridge_url(self):
@@ -193,7 +182,6 @@ class WebBridge(QObject):
     def _on_load_finished(self, ok):
         url = self.page.url().toString()
         LOG.info(f"[WEB] bridge page loaded ok={ok} ({url})")
-        _step(f"web: page loaded ok={ok}")
         # A failed load (no internet, timeout, DNS) shows Chromium's error page and never
         # becomes ready: retry a few times while someone is waiting for the bridge (fewer
         # when a backup site can take over).
@@ -246,7 +234,6 @@ class WebBridge(QObject):
         self._loading = True
         self._load_failures = 0
         LOG.info(f"[WEB] opening {self.bridge_url}")
-        _step(f"web: hidden browser opens {self.bridge_url}")
         self.page.load(QUrl(self.bridge_url))
         deadline = time.monotonic() + self.READY_TIMEOUT_S + 15
 

@@ -41,8 +41,6 @@ def _enable_crash_log():
         f = open(base / "logs" / f"photobooth_{now:%Y%m%d}.log", "a", encoding="utf-8")
         f.write(f"{now:%Y-%m-%d %H:%M:%S} [BOOT] starting (pid {os.getpid()})\n")
         f.flush()
-        if faulthandler.is_enabled() and not getattr(sys, "frozen", False):
-            return f          # "python -X faulthandler NeoPhoto.py": keep it on the console
         faulthandler.enable(file=f, all_threads=True)
         return f
     except Exception:
@@ -50,28 +48,6 @@ def _enable_crash_log():
 
 
 _CRASH_LOG = _enable_crash_log()      # keep open: faulthandler writes to it
-_T0 = time.monotonic()
-
-
-def _step(msg):
-    """Start-up step, written and flushed to the day's log at once (also on the console when
-    run from source): after a crash with no Python error, the last [STEP] line shows where."""
-    line = (f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} [STEP] +{time.monotonic() - _T0:6.2f}s "
-            f"{msg}")
-    try:
-        if _CRASH_LOG is not None:
-            _CRASH_LOG.write(line + "\n")
-            _CRASH_LOG.flush()
-    except Exception:
-        pass
-    if not getattr(sys, "frozen", False):
-        try:
-            print(line, file=sys.__stderr__, flush=True)
-        except Exception:
-            pass
-
-
-_step("python started, loading modules (cv2, numpy, stickers, beauty, PyQt5...)")
 
 import cv2
 import numpy as np
@@ -93,11 +69,12 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import (
     Qt, QTimer, QThread, pyqtSignal, QSize, QUrl, QByteArray, QPointF, QRectF, QEvent,
-    QRegExp, QObject
+    QRegExp
 )
 from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, QColor,
                          QLinearGradient, QRadialGradient, QBrush, QFontDatabase,
                          QRegExpValidator, QPen)
+from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
 APP_VERSION = "2026.12.30"
@@ -173,7 +150,6 @@ def _setup_logging():
     return logger
 
 LOG = _setup_logging()
-_step("modules loaded, logging ready")
 
 
 def _setup_qt_plugins():
@@ -267,8 +243,10 @@ def _single_instance():
 
 
 def _check_qwindows(plug_dir):
-    """Before Qt loads qwindows.dll: is the Visual C++ runtime there, is the folder name
-    plain ASCII (Qt only says 'could not find' when the plugin cannot load)."""
+    """Load qwindows.dll once by hand, so the log says WHY Qt would not take it: Qt
+    only says 'could not find' when the file is there but cannot load (a DLL it needs
+    is missing: Visual C++ runtime; blocked by antivirus / Smart App Control; a folder
+    name Qt 5 cannot read)."""
     if platform.system() != "Windows":
         return
     dll = next(iter(sorted(Path(plug_dir).glob("qwindows*.dll"))), None)
@@ -286,10 +264,9 @@ def _check_qwindows(plug_dir):
             except OSError:
                 LOG.error(f"[QT] {name} missing: install the Microsoft Visual C++ 2015-2022 "
                           f"Redistributable (x64) on this PC")
-        # qwindows.dll itself is NOT loaded here: a Qt plugin loaded before the
-        # QApplication exists is suspected of an access violation in Qt5Core on one PC.
+        ctypes.WinDLL(str(dll))
     except OSError as e:
-        LOG.error(f"[QT] Visual C++ runtime check failed: {e}")
+        LOG.error(f"[QT] Windows cannot load {dll}: {e}")
 
 
 from os import environ as _os_env   # noqa: E402
@@ -2183,10 +2160,7 @@ def _install_restyle():
 def enable_touch_scroll(area):
     """Drag-to-scroll with a finger (or the mouse) anywhere in a QScrollArea, not
     only on its thin scrollbar. A short tap still clicks the button under it; once
-    the finger moves, it scrolls instead. No rubber-band bounce at the ends.
-    NEO_NO_TOUCHSCROLL=1 leaves it off (finding a crash)."""
-    if _os_env.get("NEO_NO_TOUCHSCROLL") == "1":
-        return
+    the finger moves, it scrolls instead. No rubber-band bounce at the ends."""
     vp = area.viewport()
     QScroller.grabGesture(vp, QScroller.LeftMouseButtonGesture)
     sc = QScroller.scroller(vp)
@@ -2468,18 +2442,12 @@ TWEMOJI = {
 TWEMOJI_BASE = "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72"
 
 
-class IconLoader(QObject):
-    """Twemoji icons, downloaded once with urllib in a thread and kept in icon_cache/.
-    Not Qt's QNetworkAccessManager: on some PCs its network watcher (the WiFi "bearer"
-    plugin) or Qt's own OpenSSL loading crashed the app in Qt5Core right after start."""
-    _got = pyqtSignal(str, bytes)
-
+class IconLoader:
     def __init__(self, parent_qobject):
-        super().__init__(parent_qobject)
-        self._got.connect(self._on_data)
+        self.nam = QNetworkAccessManager(parent_qobject)
+        self.nam.finished.connect(self._on_finished)
         self.cache = {}
         self.pending = {}
-        self.dir = BASE_DIR / "icon_cache"
 
     def request(self, key, size_px, callback):
         cp = TWEMOJI.get(key)
@@ -2491,32 +2459,17 @@ class IconLoader(QObject):
             return
         first_time = cp not in self.pending
         self.pending.setdefault(cp, []).append((callback, size_px))
-        if not first_time:
-            return
-        f = self.dir / f"{cp}.png"
-        try:
-            data = f.read_bytes() if f.exists() else b""
-        except OSError:
-            data = b""
-        if data:
-            QTimer.singleShot(0, lambda: self._on_data(cp, data))
-        else:
-            threading.Thread(target=self._fetch, args=(cp,), daemon=True).start()
+        if first_time:
+            url = f"{TWEMOJI_BASE}/{cp}.png"
+            req = QNetworkRequest(QUrl(url))
+            req.setAttribute(QNetworkRequest.RedirectPolicyAttribute, QNetworkRequest.NoLessSafeRedirectPolicy)
+            req.setAttribute(QNetworkRequest.User, cp)
+            self.nam.get(req)
 
-    def _fetch(self, cp):
-        data = b""
-        try:
-            import urllib.request
-            with urllib.request.urlopen(f"{TWEMOJI_BASE}/{cp}.png", timeout=15) as r:
-                data = r.read()
-            if data:
-                self.dir.mkdir(exist_ok=True)
-                (self.dir / f"{cp}.png").write_bytes(data)
-        except Exception as e:
-            LOG.info(f"[ICON] {cp} not downloaded: {e}")
-        self._got.emit(cp, data)            # queued to the UI thread
-
-    def _on_data(self, cp, data):
+    def _on_finished(self, reply):
+        cp = reply.request().attribute(QNetworkRequest.User)
+        data = bytes(reply.readAll())
+        reply.deleteLater()
         if not data:
             self.pending.pop(cp, None)
             return
@@ -4050,13 +4003,16 @@ class MainWindow(QMainWindow):
         self.stack.currentChanged.connect(self._apply_screen_background)   # picture per step
         self.stack.currentChanged.connect(lambda *_: QTimer.singleShot(0, self._update_help_btn))
         self._top_bar_widget = None
-        for build in (self._build_homepage, self._build_layout_picker, self._build_capture_screen,
-                      self._build_frame_picker, self._build_print_screen, self._build_done_screen,
-                      self._build_code_screen, self._build_payment_screen, self._build_pick_screen):
-            _step(f"window: {build.__name__[1:]}")
-            build()
+        self._build_homepage()
+        self._build_layout_picker()
+        self._build_capture_screen()
+        self._build_frame_picker()
+        self._build_print_screen()
+        self._build_done_screen()
+        self._build_code_screen()
+        self._build_payment_screen()
+        self._build_pick_screen()
         self.stack.setCurrentIndex(self.SCREEN_HOME)
-        _step("window: load frames")
         self._load_frames()
         self.canon_mode = False
         self._canon_waiting = False
@@ -4100,23 +4056,13 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(90 * 1000, self._run_softfile_cleanup)
         QTimer.singleShot(1500, self._report_update_result)
         # Face model for stickers / beauty: load it in the background now.
-        if _os_env.get("NEO_NO_BEAUTY") == "1":
-            LOG.warning("[BEAUTY] NEO_NO_BEAUTY=1: face model not loaded at start")
-        else:
-            def _warm():
-                _step("face model (mediapipe) loading in the background")
-                threading.Thread(target=beauty.warm_up, daemon=True).start()
-            QTimer.singleShot(3000, _warm)
+        QTimer.singleShot(3000, lambda: threading.Thread(target=beauty.warm_up, daemon=True).start())
         # Website connection: hidden browser (BOOTH_SITE_URL) or plain HTTPS (SESSIONS_URL).
         self.web_bridge = None
         self._db_flushing = False
-        if _os_env.get("NEO_NO_WEB") == "1":
-            LOG.warning("[WEB] NEO_NO_WEB=1: hidden browser off (no website: codes, sessions, promo)")
-        elif BOOTH_SITE_URL:
+        if BOOTH_SITE_URL:
             try:
-                _step("window: hidden website browser (QtWebEngine)")
                 import web_bridge
-                web_bridge.STEP = _step
                 sites = _site_urls()
                 self.web_bridge = web_bridge.WebBridge(
                     [u + "/booth/bridge" for u in sites], SESSIONS_API_KEY,
@@ -4135,7 +4081,6 @@ class MainWindow(QMainWindow):
         self._db_timer.start()
         QTimer.singleShot(30000, self._db_timer.timeout.emit)
         self.dnp = None
-        _step("window: printer status (DNP)")
         self._start_dnp_monitor()
         # Machine status for the website dashboard (running, screen, paper left): sent
         # when the app opens, after every print, and every 5 minutes.
@@ -4157,7 +4102,6 @@ class MainWindow(QMainWindow):
             self._products_timer.timeout.connect(self._refresh_products)
             self._products_timer.start()
         self._start_drive_sync()
-        _step("window: built")
 
     def _refresh_products(self):
         def _work():
@@ -12571,65 +12515,7 @@ def _install_exit_camera_cleanup(app, win):
         LOG.warning(f"[EXIT] console handler not installed: {e}")
 
 
-class _StartupWatch(QObject):
-    """First 30 s of the event loop: the first event of each kind per widget class, and an
-    "alive" tick every 0.5 s, as [STEP] lines (a crash inside Qt shows nothing else)."""
-    KINDS = {QEvent.Show: "show", QEvent.Paint: "paint", QEvent.Expose: "expose",
-             QEvent.UpdateRequest: "update", QEvent.Polish: "polish", QEvent.LayoutRequest: "layout",
-             QEvent.Resize: "resize", QEvent.WindowActivate: "activate", QEvent.Timer: "timer",
-             QEvent.MetaCall: "queued-call", QEvent.Gesture: "gesture", QEvent.TouchBegin: "touch"}
-
-    def __init__(self, app):
-        super().__init__()
-        self._seen = set()
-        self._app = app
-        self._ticks = 0
-        app.installEventFilter(self)
-        self._timer = QTimer()
-        self._timer.timeout.connect(self._tick)
-        self._timer.start(500)
-
-    def eventFilter(self, obj, event):
-        kind = self.KINDS.get(event.type())
-        if kind:
-            key = (kind, type(obj).__name__)
-            if key not in self._seen:
-                self._seen.add(key)
-                name = obj.objectName() if hasattr(obj, "objectName") else ""
-                _step(f"event loop: first {kind} on {key[1]}{' ' + name if name else ''}")
-        return False
-
-    def _tick(self):
-        self._ticks += 1
-        if self._ticks % 2 == 0:
-            _step("event loop: alive")
-        if self._ticks >= 60:
-            self._timer.stop()
-            self._app.removeEventFilter(self)
-            _step("event loop: start-up watch done (30 s, no crash)")
-
-
-def _qt_message(mode, context, message):
-    """Qt's own warnings / errors (normally lost) into the log as [QT]."""
-    try:
-        from PyQt5.QtCore import QtCriticalMsg, QtFatalMsg, QtWarningMsg
-        if mode in (QtWarningMsg, QtCriticalMsg, QtFatalMsg):
-            where = f" ({context.file}:{context.line})" if getattr(context, "file", None) else ""
-            text = f"[QT] {message}{where}"
-            (LOG.error if mode != QtWarningMsg else LOG.warning)(text)
-            if mode == QtFatalMsg:
-                _step(text)
-    except Exception:
-        pass
-
-
 if __name__ == "__main__":
-    try:
-        from PyQt5.QtCore import qInstallMessageHandler
-        qInstallMessageHandler(_qt_message)
-    except Exception as e:
-        LOG.warning(f"[QT] message handler not installed: {e}")
-    _step("qt: plugin path")
     _setup_qt_plugins()
     # The hidden website browser is never shown: no GPU for it (a GPU driver problem on
     # a new PC then cannot take the app down with it).
@@ -12640,42 +12526,21 @@ if __name__ == "__main__":
     try:
         from PyQt5.QtCore import QCoreApplication
         QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
-        # Only the hidden website browser uses OpenGL (the booth screens are drawn without
-        # it). A weak / missing GPU driver made Qt crash with an access violation right after
-        # the window appeared (white screen, then closed). Qt's own software OpenGL
-        # (opengl32sw.dll) avoids the driver; NEO_OPENGL=desktop uses the GPU again.
-        gl = _os_env.get("NEO_OPENGL", "software").strip().lower()
-        if gl == "software":
-            QCoreApplication.setAttribute(Qt.AA_UseSoftwareOpenGL)
-        elif gl in ("angle", "gles"):
-            QCoreApplication.setAttribute(Qt.AA_UseOpenGLES)
-        LOG.info(f"[QT] OpenGL: {gl}")
-        if _os_env.get("NEO_NO_WEB") != "1":
-            _step("qt: import QtWebEngine")
-            import PyQt5.QtWebEngineWidgets  # noqa: F401
+        import PyQt5.QtWebEngineWidgets  # noqa: F401
     except Exception as e:
         LOG.warning(f"[WEB] PyQtWebEngine not available: {e}")
-    _step("start: old app after an update / second copy")
     _wait_for_old_app()
     if not _single_instance():
         LOG.warning("[APP] NeoPhoto is already running: this second start is closed")
         sys.exit(0)
     LOG.info(f"[APP] NeoPhoto versi {APP_VERSION} start (QRIS BCA: validityPeriod "
              f"{'dikirim' if getattr(BcaQrisClient, 'SEND_VALIDITY', True) else 'tidak dikirim'})")
-    _step("qt: QApplication")
     app = QApplication(sys.argv)
-    _step("qt: fonts")
     _setup_fonts(app)
     _install_restyle()
-    if _os_env.get("NEO_NO_UISCALE") == "1":
-        LOG.warning("[UI] NEO_NO_UISCALE=1: no scaling for a small screen")
-    else:
-        _apply_ui_scaling(app)
-    _step("window: create (shown full screen first, white until built)")
+    _apply_ui_scaling(app)
     win = MainWindow()
     _install_exit_camera_cleanup(app, win)
-    _watch = _StartupWatch(app)
-    _step("event loop: enter app.exec_()")
     code = app.exec_()
     win._shutdown()
     LOG.info(f"[EXIT] app closed (code {code})")

@@ -8,7 +8,7 @@ if not exist .venv-build\Scripts\python.exe (
 ".venv-build\Scripts\python.exe" -c "import PyInstaller, truststore, certifi, qrcode, googleapiclient, win32print, PyQt5.QtWebEngineWidgets" 2>nul
 if errorlevel 1 (
   echo Missing packages in .venv-build. Run:
-  echo   .venv-build\Scripts\python.exe -m pip install -r requirements-build.txt
+  echo   .venv-build\Scripts\python.exe -m pip install pyinstaller pyqt5 opencv-python numpy pillow qrcode google-api-python-client google-auth google-auth-oauthlib pywin32 truststore certifi PyQtWebEngine
   pause
   exit /b 1
 )
@@ -22,14 +22,7 @@ if errorlevel 1 (
 if errorlevel 1 (
   echo PyQt5 in .venv-build has no plugins\platforms\qwindows.dll: the exe would stop with
   echo "Could not find the Qt platform plugin windows". Reinstall it:
-  echo   .venv-build\Scripts\python.exe -m pip install --force-reinstall -r requirements-build.txt
-  pause
-  exit /b 1
-)
-".venv-build\Scripts\python.exe" -c "import sys; from PyQt5.QtCore import PYQT_VERSION_STR as v; sys.exit(0 if v == '5.15.11' else 1)" 2>nul
-if errorlevel 1 (
-  echo PyQt5 in .venv-build is not 5.15.11: newer bindings crash with the 5.15.2 Qt DLLs on Windows.
-  echo   .venv-build\Scripts\python.exe -m pip install --force-reinstall -r requirements-build.txt
+  echo   .venv-build\Scripts\python.exe -m pip install --force-reinstall pyqt5 pyqt5-qt5 PyQtWebEngine
   pause
   exit /b 1
 )
