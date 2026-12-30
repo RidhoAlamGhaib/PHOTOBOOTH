@@ -8,7 +8,8 @@ ID and Client Secret are shortened in the log and the Excel.
 Three QRs are made, each with its own amount (logs\\bca_sit_qr_A/B/C.png):
     QR A  paid by BCA: No 8, 9, 19 (and 24 before it is paid), refunds No 32-43
     QR B  paid by BCA: full refund No 31, then inquiry No 22
-    QR C  NOT paid: BCA tries to pay it 90 minutes later, then inquiry No 26
+    QR C  NOT paid: made with a short validityPeriod (C_VALID_MIN minutes); BCA tries to pay
+          it after that, then inquiry No 26 (or all of it in one go: "expired")
 
     py tools\\bca_sit.py semua --xlsx Skenario.xlsx
         Everything in one go: Generate, Inquiry (unpaid), then waits (up to --wait
@@ -25,6 +26,9 @@ Three QRs are made, each with its own amount (logs\\bca_sit_qr_A/B/C.png):
         No 32: refund half, No 37: more than what is left, No 38: Rp100 refunds until
         BCA refuses the 4th.
     py tools\\bca_sit.py refund --do full --xlsx ...     (after BCA paid QR B)
+    py tools\\bca_sit.py expired --xlsx ...
+        No 26 alone: a new QR C valid C_VALID_MIN minutes, waits until it expired and BCA
+        tried to pay it (press Enter), then the inquiry.
         No 31: refund QR B in full, then No 22: inquiry shows it refunded.
 
 Without the PHOTOBOOTH source (folder UAT_BCA): put this file in a folder with
@@ -271,7 +275,7 @@ def save_state(st):
 QRS = {
     "a": ("QR A", "No 8/9: dibayar tim BCA, lalu inquiry (No 19) dan refund (No 32-43)", (1001, 1999)),
     "b": ("QR B", "dibayar tim BCA, lalu refund penuh (No 31) dan inquiry sesudahnya (No 22)", (2001, 2999)),
-    "c": ("QR C", "JANGAN dibayar: No 26 (QR kedaluwarsa), dicoba bayar 90 menit kemudian", (3001, 3999)),
+    "c": ("QR C", "JANGAN dibayar dulu: No 26 (QR kedaluwarsa), dicoba bayar setelah kedaluwarsa", (3001, 3999)),
 }
 
 
@@ -297,10 +301,25 @@ def rupiah(value):
     return "Rp" + f"{float(value):,.0f}".replace(",", ".")
 
 
+# QR C (No 26) expires after this many minutes (BCA: validityPeriod min 5, max 120 minutes
+# after creation, blank = 60). BCA UAT reads the time 7 hours off: for an expiry at 10:10:10
+# +07:00 it must be sent as 03:10:10+07:00 (BCA's instruction), so 7 hours are taken off.
+C_VALID_MIN = 6
+BCA_UAT_SHIFT_H = 7
+
+
+def validity_period(minutes):
+    t = datetime.datetime.now(WIB) + datetime.timedelta(minutes=minutes, hours=-BCA_UAT_SHIFT_H)
+    return t.strftime("%Y-%m-%dT%H:%M:%S+07:00")
+
+
 def make_qr(tok, key, record_no=None):
-    """Generate QR `key` (a/b/c); a 5xx is tried again with a new amount. Saved in the state."""
+    """Generate QR `key` (a/b/c); a 5xx is tried again with a new amount. Saved in the state.
+    QR C gets a validityPeriod of C_VALID_MIN minutes (No 26)."""
     for attempt in range(3):
         body = gen_body(amount=rand_amount(key))
+        if key == "c":
+            body["validityPeriod"] = validity_period(C_VALID_MIN)
         st, out, rq, rs = call(P_GEN, tok, body)
         if not (500 <= int(st or 0) < 600) or attempt == 2:
             break
@@ -319,6 +338,9 @@ def make_qr(tok, key, record_no=None):
     qr = {"referenceNo": out.get("referenceNo"), "partnerReferenceNo": body["partnerReferenceNo"],
           "amount": body["amount"]["value"], "qrContent": out.get("qrContent"), "at": now_ts(),
           "made": time.time()}
+    if key == "c":
+        qr["validityPeriod"] = body["validityPeriod"]
+        qr["expires"] = time.time() + C_VALID_MIN * 60
     state = load_state()
     if state.get(key):                    # keep the old one: BCA may have paid that one
         state["history"] = (state.get("history") or [])[-29:] + [dict(state[key], key=key)]
@@ -400,9 +422,36 @@ def run_generate(tok):
     record(18, "amount 16 digit", "4004701", st, out, rq, rs)
     state = load_state()
     if state.get("c"):
-        at = datetime.datetime.fromtimestamp(state["c"]["made"] + 90 * 60)
-        print(f"\n  QR C (No 26): minta tim BCA coba bayar SETELAH jam {at:%H:%M} (harus gagal), "
-              f"lalu jalankan: {CMD} inquiry --qr c --xlsx <file hasil>")
+        print(f"\n  QR C (No 26): minta tim BCA coba bayar SETELAH jam {c_pay_after(state['c']):%H:%M} "
+              f"(harus gagal), lalu jalankan: {CMD} inquiry --qr c --xlsx <file hasil>")
+
+
+def c_pay_after(qc):
+    """When BCA should try to pay QR C: a minute after it expired (old states: 90 min)."""
+    return datetime.datetime.fromtimestamp(qc.get("expires", qc.get("made", time.time()) + 89 * 60) + 60)
+
+
+def run_expired(tok):
+    """No 26 in one go: a new QR C with a short validityPeriod, wait until it expired and
+    BCA tried to pay it, then the inquiry."""
+    print(f"\nNo 26 (QR kedaluwarsa): QR C baru, berlaku {C_VALID_MIN} menit "
+          f"(validityPeriod dikirim {BCA_UAT_SHIFT_H} jam lebih awal, sesuai arahan BCA)")
+    qc = make_qr(tok, "c")
+    if not qc:
+        return
+    after = c_pay_after(qc)
+    print(f"\n  Kirim {LOGS / 'bca_sit_qr_C.png'} ke grup WA BCA: minta dicoba bayar SETELAH jam "
+          f"{after:%H:%M} (harus gagal karena QR sudah kedaluwarsa).")
+    while time.time() < after.timestamp():
+        left = int(after.timestamp() - time.time())
+        print(f"\r  QR C kedaluwarsa, BCA boleh coba bayar dalam {left // 60:02d}:{left % 60:02d} ", end="", flush=True)
+        time.sleep(1)
+    print("\n")
+    try:
+        input("  Tekan Enter setelah tim BCA bilang sudah mencoba bayar QR C... ")
+    except EOFError:
+        pass
+    run_inquiry(token(), key="c")
 
 
 def remember_paid(key, out):
@@ -515,7 +564,8 @@ def run_inquiry(tok, ref=None, pref=None, key="a"):
     elif key == "c":
         st, out, rq, rs = call(P_QUERY, tok, inq_body(ref, pref))
         status = str(out.get("latestTransactionStatus", ""))
-        if record(26, "QR kedaluwarsa (dicoba bayar > 1 jam setelah generate)", "4035100", st, out, rq, rs,
+        if record(26, f"QR kedaluwarsa (validityPeriod {C_VALID_MIN} menit, dicoba bayar setelah kedaluwarsa)",
+                  "4035100", st, out, rq, rs,
                   also=lambda o: str(o.get("latestTransactionStatus")) == "06"):
             state = load_state()
             state["c"]["done"] = True
@@ -669,6 +719,8 @@ def run_refund(tok, do):
 # ---------------------------------------------------------------- output
 NOTES = {
     9: "Pembayaran QR A (No 8) oleh tim BCA; status dibayar dicek dengan Inquiry.",
+    26: "QR C dibuat dengan validityPeriod pendek (sesuai arahan BCA: waktu dikurangi 7 jam di UAT), "
+        "tim BCA mencoba bayar setelah kedaluwarsa, status dicek dengan Inquiry.",
     20: "Tidak dipakai: merchant tidak memakai fitur tips.",
     21: "Tidak dipakai: merchant tidak memakai fitur tips.",
     23: "Tidak dipakai: merchant tidak memakai fitur tips.",
@@ -759,7 +811,7 @@ def find_xlsx(name):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=("semua", "generate", "inquiry", "refund", "cek"))
+    ap.add_argument("step", choices=("semua", "generate", "inquiry", "refund", "cek", "expired"))
     ap.add_argument("--wait", type=int, default=60, help="semua: menit menunggu QR dibayar (default 60)")
     ap.add_argument("--xlsx", help="file Excel skenario BCA (atau hasil langkah sebelumnya); "
                                    "'baru' = SIT_hasil_*.xlsx paling baru di folder hasil")
@@ -811,6 +863,8 @@ def main():
             run_inquiry(tok, a.ref, a.pref, a.qr)
         elif a.step == "cek":
             check_all(tok)
+        elif a.step == "expired":
+            run_expired(tok)
         else:
             run_refund(tok, a.do)
     finally:
@@ -839,7 +893,7 @@ def todo(xlsx):
     if qb and not qb.get("paidTime"):
         left.append(f"QR B belum dibayar BCA -> setelah dibayar: {CMD} refund --do full {f}")
     if qc and not qc.get("done"):
-        at = datetime.datetime.fromtimestamp(qc.get("made", time.time()) + 90 * 60)
+        at = c_pay_after(qc)
         left.append(f"QR C (No 26): BCA coba bayar setelah jam {at:%H:%M} (harus gagal), lalu:\n"
                     f"      {CMD} inquiry --qr c {f}")
     left.append("No 28 (notif): isi dari server website (lihat panduan), bukan dari script ini")

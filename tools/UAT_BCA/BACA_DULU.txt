@@ -22,13 +22,18 @@ SEKALI SAJA
 
 JALANKAN UAT
 1. Kabari grup WA BCA dulu: akan ada QR A dan QR B untuk dibayar, QR C jangan
-   dibayar (dicoba bayar 90 menit kemudian untuk No 26).
+   dibayar dulu: berlaku 6 menit, dicoba bayar SETELAH itu untuk No 26 (harus gagal).
 2. Tarik file Excel skenario BCA ke UAT_BCA.bat.
 3. Kirim hasil\bca_sit_qr_A.png dan hasil\bca_sit_qr_B.png ke grup WA, minta dibayar.
    Jendela hitam JANGAN ditutup (menunggu sampai 2 jam).
 4. Selesai: lihat "xx/yy sesuai harapan" dan "Masih terbuka" (perintah lanjutan
    tinggal disalin ke cmd di folder ini).
 5. Kirim SIT_hasil_*.xlsx paling baru + bca_sit_*.log dari folder hasil ke BCA.
+
+NO 26 SAJA (QR KEDALUWARSA)
+  py bca_sit.py expired --xlsx baru
+  QR C baru (berlaku 6 menit) dibuat, kirim hasil\bca_sit_qr_C.png ke grup WA, minta
+  dicoba bayar setelah jam yang tertulis. Setelah BCA bilang sudah dicoba, tekan Enter.
 
 BCA MINTA TOKEN / SIGNATURE LENGKAP
   Tarik file SIT_hasil_*.xlsx ke ISI_ULANG_HEADER.bat: No 1-8, 10-18, 24, 25 diisi ulang
