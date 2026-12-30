@@ -12528,6 +12528,16 @@ if __name__ == "__main__":
     try:
         from PyQt5.QtCore import QCoreApplication
         QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
+        # Only the hidden website browser uses OpenGL (the booth screens are drawn without
+        # it). A weak / missing GPU driver made Qt crash with an access violation right after
+        # the window appeared (white screen, then closed). Qt's own software OpenGL
+        # (opengl32sw.dll) avoids the driver; NEO_OPENGL=desktop uses the GPU again.
+        gl = _os_env.get("NEO_OPENGL", "software").strip().lower()
+        if gl == "software":
+            QCoreApplication.setAttribute(Qt.AA_UseSoftwareOpenGL)
+        elif gl in ("angle", "gles"):
+            QCoreApplication.setAttribute(Qt.AA_UseOpenGLES)
+        LOG.info(f"[QT] OpenGL: {gl}")
         import PyQt5.QtWebEngineWidgets  # noqa: F401
     except Exception as e:
         LOG.warning(f"[WEB] PyQtWebEngine not available: {e}")
