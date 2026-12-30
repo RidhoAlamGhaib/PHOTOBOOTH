@@ -77,7 +77,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.23"
+APP_VERSION = "2026.12.30"
 
 
 # --- CONFIG ---
@@ -186,6 +186,60 @@ def _setup_qt_plugins():
     LOG.error("[QT] platforms\\qwindows.dll not found in: " + "; ".join(str(r) for r in roots)
               + " -> rebuild with build.bat (PyQt5 in .venv-build complete, no UPX)")
     return None
+
+
+def _log_memory(when=""):
+    """Windows: the app's memory and the PC's free RAM. Written as a WARNING (so it is in
+    the log) only when the app is big or the PC low on RAM, else as INFO."""
+    if platform.system() != "Windows":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + \
+                [(n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize",
+                 "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                 "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+        class MSX(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD)] + \
+                [(n, ctypes.c_ulonglong) for n in ("ullTotalPhys", "ullAvailPhys", "ullTotalPageFile",
+                 "ullAvailPageFile", "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual")]
+        pmc = PMC(cb=ctypes.sizeof(PMC))
+        k32 = ctypes.windll.kernel32
+        ctypes.windll.psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb)
+        msx = MSX(dwLength=ctypes.sizeof(MSX))
+        k32.GlobalMemoryStatusEx(ctypes.byref(msx))
+        app_mb = pmc.PagefileUsage / 2**20
+        free_mb, total_mb = msx.ullAvailPhys / 2**20, msx.ullTotalPhys / 2**20
+        low = free_mb < 0.15 * total_mb or app_mb > 0.5 * total_mb
+        (LOG.warning if low else LOG.info)(
+            f"[MEM] {when}: app {app_mb:.0f} MB, RAM free {free_mb:.0f} / {total_mb:.0f} MB"
+            + (" - LOW: close other programs or restart the app" if low else ""))
+    except Exception as e:
+        LOG.info(f"[MEM] not read: {e}")
+
+
+_INSTANCE_MUTEX = None
+
+
+def _single_instance():
+    """Windows: False when NeoPhoto already runs (a second double-click): two apps would
+    fight over the camera and the printer. Checked after an update's old app has closed."""
+    global _INSTANCE_MUTEX
+    if platform.system() != "Windows":
+        return True
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        _INSTANCE_MUTEX = k32.CreateMutexW(None, False, "Local\\NeoPhotoBooth")
+        return k32.GetLastError() != 183            # ERROR_ALREADY_EXISTS
+    except Exception as e:
+        LOG.warning(f"[APP] single-instance check failed: {e}")
+        return True
 
 
 def _check_qwindows(plug_dir):
@@ -3745,6 +3799,11 @@ class BackgroundSaverThread(QThread):
                     paths.append(str(self._mov_path))
             except Exception as e:
                 errors.append(f"Moving-pic: {e}")
+        # Let go of the session's frames now: the thread object lives on (its parent is the
+        # main window), and kept them all -> RAM full after about 12 sessions (MemoryError).
+        self._bts_buffer = []
+        self._moving_clips = []
+        self._captured_frames = []
         self.finished_save.emit(paths, errors)
 
     def _write_bts(self, mp4_path):
@@ -9169,7 +9228,10 @@ class MainWindow(QMainWindow):
         dim.setStyleSheet("background: rgba(26, 25, 24, 175);")
         dim.setGeometry(0, 0, host.width(), host.height())
         state = {"left": max(0, int(wait))}
-        dim.mousePressEvent = lambda e: state["left"] <= 0 and self._close_guide()
+        def _tap_outside(e):          # a mousePressEvent must return None (else PyQt TypeError)
+            if state["left"] <= 0:
+                self._close_guide()
+        dim.mousePressEvent = _tap_outside
         box = QWidget(dim)
         box.setAttribute(Qt.WA_StyledBackground, True)
         box.setAttribute(Qt.WA_NoMousePropagation, True)
@@ -9336,7 +9398,9 @@ class MainWindow(QMainWindow):
         dim.setAttribute(Qt.WA_StyledBackground, True)
         dim.setStyleSheet("background: rgba(26, 25, 24, 175);")
         dim.setGeometry(0, 0, host.width(), host.height())
-        dim.mousePressEvent = lambda e: self._close_guide()          # tap outside: close
+        def _tap_outside(e):          # tap outside: close (returns None, as Qt expects)
+            self._close_guide()
+        dim.mousePressEvent = _tap_outside
         box = QWidget(dim)
         box.setAttribute(Qt.WA_StyledBackground, True)
         box.setAttribute(Qt.WA_NoMousePropagation, True)
@@ -10941,6 +11005,7 @@ class MainWindow(QMainWindow):
             self._on_videos_done([], [], png_path=png_path, bts_mp4=None, mov_mp4=None)
 
     def _on_videos_done(self, paths, errors, png_path=None, bts_mp4=None, mov_mp4=None):
+        _log_memory("session done")
         if errors:
             LOG.warning(f"[SAVE] video errors: {errors}")
         self.done_status.setText("UPLOADING TO DRIVE…")
@@ -12465,6 +12530,9 @@ if __name__ == "__main__":
     except Exception as e:
         LOG.warning(f"[WEB] PyQtWebEngine not available: {e}")
     _wait_for_old_app()
+    if not _single_instance():
+        LOG.warning("[APP] NeoPhoto is already running: this second start is closed")
+        sys.exit(0)
     LOG.info(f"[APP] NeoPhoto versi {APP_VERSION} start (QRIS BCA: validityPeriod "
              f"{'dikirim' if getattr(BcaQrisClient, 'SEND_VALIDITY', True) else 'tidak dikirim'})")
     app = QApplication(sys.argv)
