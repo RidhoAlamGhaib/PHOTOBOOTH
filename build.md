@@ -34,10 +34,14 @@ From the `photobooth` folder:
 py -m venv .venv-build
 .venv-build\Scripts\activate
 python -m pip install --upgrade pip
-pip install pyinstaller pyqt5 opencv-python numpy pillow qrcode google-api-python-client google-auth google-auth-oauthlib pywin32 truststore certifi PyQtWebEngine
-pip install mediapipe
-pip install cryptography
+pip install -r requirements-build.txt
 ```
+
+`requirements-build.txt` pins the Qt packages: on Windows the Qt DLLs (`PyQt5-Qt5`,
+`PyQtWebEngine-Qt5`) stop at 5.15.2, and newer `PyQt5` / `PyQtWebEngine` bindings next to them
+crashed a PC with an access violation in `Qt5Core` right after the window appeared. Keep the pins;
+fix an existing venv with
+`.venv-build\Scripts\python.exe -m pip install --force-reinstall -r requirements-build.txt`.
 
 `cryptography` is only for the tools (`tools\bca_test.py`, `tools\make_bca_key.py`); the app works without it.
 

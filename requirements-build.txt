@@ -1,0 +1,25 @@
+# Build / run environment for NeoPhoto (Windows, 64-bit Python 3.12 or 3.13).
+#   .venv-build\Scripts\python.exe -m pip install -r requirements-build.txt
+# The Qt packages are pinned on purpose: on Windows the Qt DLLs (PyQt5-Qt5,
+# PyQtWebEngine-Qt5) stop at 5.15.2; newer PyQt5 / PyQtWebEngine bindings next to
+# them crashed one PC with an access violation in Qt5Core right after the window
+# appeared. These versions belong together.
+PyQt5==5.15.11
+PyQt5-Qt5==5.15.2
+PyQt5-sip==12.15.0
+PyQtWebEngine==5.15.7
+PyQtWebEngine-Qt5==5.15.2
+pyinstaller
+opencv-python
+numpy
+pillow
+qrcode
+google-api-python-client
+google-auth
+google-auth-oauthlib
+pywin32
+truststore
+certifi
+mediapipe
+cryptography
+openpyxl
