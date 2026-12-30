@@ -41,6 +41,8 @@ def _enable_crash_log():
         f = open(base / "logs" / f"photobooth_{now:%Y%m%d}.log", "a", encoding="utf-8")
         f.write(f"{now:%Y-%m-%d %H:%M:%S} [BOOT] starting (pid {os.getpid()})\n")
         f.flush()
+        if faulthandler.is_enabled() and not getattr(sys, "frozen", False):
+            return f          # "python -X faulthandler NeoPhoto.py": keep it on the console
         faulthandler.enable(file=f, all_threads=True)
         return f
     except Exception:
