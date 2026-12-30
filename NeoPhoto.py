@@ -245,10 +245,8 @@ def _single_instance():
 
 
 def _check_qwindows(plug_dir):
-    """Load qwindows.dll once by hand, so the log says WHY Qt would not take it: Qt
-    only says 'could not find' when the file is there but cannot load (a DLL it needs
-    is missing: Visual C++ runtime; blocked by antivirus / Smart App Control; a folder
-    name Qt 5 cannot read)."""
+    """Before Qt loads qwindows.dll: is the Visual C++ runtime there, is the folder name
+    plain ASCII (Qt only says 'could not find' when the plugin cannot load)."""
     if platform.system() != "Windows":
         return
     dll = next(iter(sorted(Path(plug_dir).glob("qwindows*.dll"))), None)
@@ -266,9 +264,10 @@ def _check_qwindows(plug_dir):
             except OSError:
                 LOG.error(f"[QT] {name} missing: install the Microsoft Visual C++ 2015-2022 "
                           f"Redistributable (x64) on this PC")
-        ctypes.WinDLL(str(dll))
+        # qwindows.dll itself is NOT loaded here: a Qt plugin loaded before the
+        # QApplication exists is suspected of an access violation in Qt5Core on one PC.
     except OSError as e:
-        LOG.error(f"[QT] Windows cannot load {dll}: {e}")
+        LOG.error(f"[QT] Visual C++ runtime check failed: {e}")
 
 
 from os import environ as _os_env   # noqa: E402
