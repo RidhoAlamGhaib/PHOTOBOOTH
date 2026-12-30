@@ -4062,7 +4062,9 @@ class MainWindow(QMainWindow):
         # Website connection: hidden browser (BOOTH_SITE_URL) or plain HTTPS (SESSIONS_URL).
         self.web_bridge = None
         self._db_flushing = False
-        if BOOTH_SITE_URL:
+        if _os_env.get("NEO_NO_WEB") == "1":
+            LOG.warning("[WEB] NEO_NO_WEB=1: hidden browser off (no website: codes, sessions, promo)")
+        elif BOOTH_SITE_URL:
             try:
                 import web_bridge
                 sites = _site_urls()
@@ -12538,7 +12540,8 @@ if __name__ == "__main__":
         elif gl in ("angle", "gles"):
             QCoreApplication.setAttribute(Qt.AA_UseOpenGLES)
         LOG.info(f"[QT] OpenGL: {gl}")
-        import PyQt5.QtWebEngineWidgets  # noqa: F401
+        if _os_env.get("NEO_NO_WEB") != "1":
+            import PyQt5.QtWebEngineWidgets  # noqa: F401
     except Exception as e:
         LOG.warning(f"[WEB] PyQtWebEngine not available: {e}")
     _wait_for_old_app()
