@@ -77,7 +77,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.30"
+APP_VERSION = "2026.12.31"
 
 
 # --- CONFIG ---
@@ -2614,10 +2614,15 @@ SLOT_ALPHA_MAX = 128   # overlay alpha below this = photo hole
 def _hole_masks(alpha, rects):
     """For each slot rect, the mask (rect-sized, uint8 0/255) of the frame's
     own hole in it - so slanted holes whose bounding boxes overlap don't
-    show each other's photo. None when a rect matches no hole (plain grid)."""
+    show each other's photo. None when a rect matches no hole (plain grid).
+
+    Smaller see-through bits lying wholly inside a slot's box are part of that
+    hole too: a corner cut off by text drawn over the photo ("Day" over the
+    top-left corner), the insides of letters. They get the same photo instead
+    of showing the white canvas."""
     hole = (alpha < SLOT_ALPHA_MAX).astype(np.uint8)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(hole, connectivity=4)
-    out = []
+    found = []
     for (x, y, w, h) in rects:
         x, y, w, h = int(x), int(y), int(w), int(h)
         lbl = None
@@ -2626,10 +2631,17 @@ def _hole_masks(alpha, rects):
             if (sx, sy, sw, sh) == (x, y, w, h):
                 lbl = i
                 break
+        found.append(((x, y, w, h), lbl))
+    slot_lbls = {lbl for _, lbl in found if lbl is not None}
+    out = []
+    for (x, y, w, h), lbl in found:
         if lbl is None:
             out.append(None)
             continue
-        m = (labels[y:y + h, x:x + w] == lbl).astype(np.uint8) * 255
+        inside = [i for i in range(1, n) if i not in slot_lbls
+                  and stats[i][0] >= x and stats[i][1] >= y
+                  and stats[i][0] + stats[i][2] <= x + w and stats[i][1] + stats[i][3] <= y + h]
+        m = np.isin(labels[y:y + h, x:x + w], [lbl] + inside).astype(np.uint8) * 255
         # Grow 3 px under the frame's anti-aliased edge so no white seam shows.
         out.append(cv2.dilate(m, np.ones((7, 7), np.uint8)))
     return out
