@@ -78,7 +78,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2027.01.01.2"
+APP_VERSION = "2027.01.01.3"
 
 
 # --- CONFIG ---
@@ -5273,6 +5273,9 @@ class MainWindow(QMainWindow):
         """)
         self.ready_banner.hide()
         self._add_shadow(self.ready_banner, blur=20, y_offset=4, alpha=120)
+        self.cap_thumbs_title = QLabel("FOTO KAMU", screen)
+        self.cap_thumbs_title.setStyleSheet(f"color: {COLORS['ink']}; background: transparent; "
+                                            f"font-size: 15px; font-weight: 800; letter-spacing: 1px;")
         self.slot_widgets = []
         for i in range(MAX_SLOTS):
             slot = QLabel(screen)
@@ -7163,6 +7166,9 @@ class MainWindow(QMainWindow):
         avail_w = int(sw * 0.86)
         if _side_panel_on():
             avail_w = min(avail_w, sw - 2 * (204 + 52))    # room for the sticker panel
+        # Photos taken so far: a grid in a column left of the live view.
+        thumb_col_w = max(200, int(sw * 0.13))
+        avail_w = min(avail_w, sw - 2 * (thumb_col_w + 24))
         fit_h = avail_h
         fit_w = int(round(fit_h * preview_aspect))
         if fit_w > avail_w:
@@ -7206,30 +7212,42 @@ class MainWindow(QMainWindow):
         rb_w = int(pc_w * 0.55)
         self.ready_banner.setFixedSize(rb_w, 50)
         self.ready_banner.move((pc_w - rb_w) // 2, int(pc_h * 0.80))
-        strip_y = pc_y + pc_h + 20
-        slot_h = thumb_strip_h
-        slot_widths = []
-        for i in range(N):
-            a = self.pose_aspects[i % len(self.pose_aspects)] if self.pose_aspects else 3 / 4
-            slot_widths.append(max(40, int(round(slot_h * a))))
-        slot_gap = 10
-        total_w = sum(slot_widths) + slot_gap * (N - 1)
-        max_strip_w = sw - 80
-        if total_w > max_strip_w:
-            scale = max_strip_w / total_w
-            slot_widths = [max(30, int(round(w * scale))) for w in slot_widths]
-            slot_h_scaled = max(60, int(round(slot_h * scale)))
-            total_w = sum(slot_widths) + slot_gap * (N - 1)
-        else:
-            slot_h_scaled = slot_h
-        x_start = (sw - total_w) // 2
+        # Photos taken so far: left of the live view (they used to sit under it, where the
+        # phone remote's ready panel covered them). As big as fits, 1-3 columns.
+        area_x, area_w = 16, max(80, pc_x - 36)
+        title_h = 28
+        area_top = pc_y
+        area_h = max(120, sh - area_top - (bottom_pad + progress_pill_h + progress_pill_gap) - title_h)
+        aspects = [(self.pose_aspects[i % len(self.pose_aspects)] if self.pose_aspects else 3 / 4) or 3 / 4
+                   for i in range(N)]
+        gap = 10
+        best = None
+        for cols in (1, 2, 3):
+            cw = min(240.0, (area_w - gap * (cols - 1)) / cols)
+            rows = [aspects[r * cols:(r + 1) * cols] for r in range((N + cols - 1) // cols)]
+            need_h = sum(max(cw / a for a in row) for row in rows) + gap * (len(rows) - 1)
+            cw_fit = cw * min(1.0, area_h / need_h) if need_h > 0 else cw
+            if best is None or cw_fit > best[0] + 0.5:
+                best = (cw_fit, cols)
+        cw, cols = best
+        grid_w = cols * cw + gap * (cols - 1)
+        gx0 = area_x + (area_w - grid_w) / 2.0
+        title = getattr(self, "cap_thumbs_title", None)
+        if title is not None:
+            title.setGeometry(int(gx0), area_top, max(80, int(grid_w)), title_h - 6)
+            title.setVisible(N > 0)
         for s in self.slot_widgets:
             s.setVisible(False)
-        x = x_start
-        for i in range(N):
-            self.slot_widgets[i].setGeometry(x, strip_y, slot_widths[i], slot_h_scaled)
-            self.slot_widgets[i].setVisible(True)
-            x += slot_widths[i] + slot_gap
+        y = area_top + title_h
+        for r in range((N + cols - 1) // cols):
+            idx = list(range(r * cols, min(N, (r + 1) * cols)))
+            row_h = max(cw / aspects[i] for i in idx)
+            for c, i in enumerate(idx):
+                sh_i = cw / aspects[i]
+                self.slot_widgets[i].setGeometry(int(gx0 + c * (cw + gap)), int(y + (row_h - sh_i) / 2),
+                                                 max(30, int(cw)), max(30, int(sh_i)))
+                self.slot_widgets[i].setVisible(True)
+            y += row_h + gap
         for slot in self.slot_widgets:
             if not slot.isVisible():
                 continue
@@ -7237,14 +7255,6 @@ class MainWindow(QMainWindow):
             slot.placeholder_text.setGeometry(0, 0, sw_s, sh_s)
             if slot.image_label is not None:
                 slot.image_label.setGeometry(2, 2, sw_s - 4, sh_s - 4)
-        rpanel = getattr(self, "ready_panel", None)
-        if rpanel is not None:
-            # The ready panel sits over the photo strip: cover all of it (many slots
-            # with the phone remote are wider than the panel).
-            g = rpanel.geometry()
-            need = min(sw - 40, total_w + 40)
-            if need > g.width():
-                rpanel.setGeometry((sw - need) // 2, g.y(), need, g.height())
         pp_w = 270 + 34 * min(self.total_shots, len(self.progress_dots))
         pp_h = progress_pill_h
         self.progress_pill.setGeometry((sw - pp_w) // 2, sh - pp_h - bottom_pad, pp_w, pp_h)
@@ -8225,6 +8235,9 @@ class MainWindow(QMainWindow):
         self._start_capture_cycle()
 
     def _reset_slots(self):
+        title = getattr(self, "cap_thumbs_title", None)
+        if title is not None:
+            title.setText(f"FOTO KAMU (0/{max(1, min(MAX_SLOTS, self.total_shots))})")
         for i, slot in enumerate(self.slot_widgets):
             if slot.image_label is not None:
                 slot.image_label.deleteLater()
@@ -9927,6 +9940,10 @@ class MainWindow(QMainWindow):
         self._goto_frame_picker()
 
     def _update_captured_previews(self):
+        title = getattr(self, "cap_thumbs_title", None)
+        if title is not None:
+            n = max(1, min(MAX_SLOTS, self.total_shots))
+            title.setText(f"FOTO KAMU ({min(len(self.captured_frames), n)}/{n})")
         for idx, slot in enumerate(self.slot_widgets):
             if slot.image_label is not None:
                 slot.image_label.deleteLater()
