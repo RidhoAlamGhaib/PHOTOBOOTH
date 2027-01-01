@@ -5,10 +5,23 @@ if not exist .venv-build\Scripts\python.exe (
   pause
   exit /b 1
 )
+".venv-build\Scripts\python.exe" -c "import sys, struct; sys.exit(0 if sys.version_info[:2] == (3, 12) and struct.calcsize('P') == 8 else 1)" 2>nul
+if errorlevel 1 (
+  echo .venv-build is not Python 3.12 64-bit. NeoPhoto needs Python 3.12 - see build.md step 1.
+  ".venv-build\Scripts\python.exe" --version
+  echo Make it again:
+  echo   rmdir /s /q .venv-build
+  echo   py -3.12 -m venv .venv-build
+  echo   .venv-build\Scripts\python.exe -m pip install PyQt5==5.15.11 PyQt5-Qt5==5.15.2 PyQt5-sip==12.15.0 PyQtWebEngine==5.15.7 PyQtWebEngine-Qt5==5.15.2
+  echo   .venv-build\Scripts\python.exe -m pip install pyinstaller opencv-python numpy pillow qrcode google-api-python-client google-auth google-auth-oauthlib pywin32 truststore certifi mediapipe cryptography
+  pause
+  exit /b 1
+)
 ".venv-build\Scripts\python.exe" -c "import PyInstaller, truststore, certifi, qrcode, googleapiclient, win32print, PyQt5.QtWebEngineWidgets" 2>nul
 if errorlevel 1 (
   echo Missing packages in .venv-build. Run:
-  echo   .venv-build\Scripts\python.exe -m pip install pyinstaller pyqt5 opencv-python numpy pillow qrcode google-api-python-client google-auth google-auth-oauthlib pywin32 truststore certifi PyQtWebEngine
+  echo   .venv-build\Scripts\python.exe -m pip install PyQt5==5.15.11 PyQt5-Qt5==5.15.2 PyQt5-sip==12.15.0 PyQtWebEngine==5.15.7 PyQtWebEngine-Qt5==5.15.2
+  echo   .venv-build\Scripts\python.exe -m pip install pyinstaller opencv-python numpy pillow qrcode google-api-python-client google-auth google-auth-oauthlib pywin32 truststore certifi
   pause
   exit /b 1
 )
@@ -22,7 +35,7 @@ if errorlevel 1 (
 if errorlevel 1 (
   echo PyQt5 in .venv-build has no plugins\platforms\qwindows.dll: the exe would stop with
   echo "Could not find the Qt platform plugin windows". Reinstall it:
-  echo   .venv-build\Scripts\python.exe -m pip install --force-reinstall pyqt5 pyqt5-qt5 PyQtWebEngine
+  echo   .venv-build\Scripts\python.exe -m pip install --force-reinstall PyQt5==5.15.11 PyQt5-Qt5==5.15.2 PyQt5-sip==12.15.0 PyQtWebEngine==5.15.7 PyQtWebEngine-Qt5==5.15.2
   pause
   exit /b 1
 )

@@ -9,9 +9,17 @@ Uses **PyInstaller** (one-file exe). `build.bat` does everything below in one go
 
 - **64-bit Python.** The bundled Canon `EDSDK\Dll\EDSDK.dll` is x64, so the exe must be 64-bit too.
   Check: `py -c "import struct; print(struct.calcsize('P') * 8)"` → must print `64`.
-- **Python version.** You run on Python 3.14. Use the newest PyInstaller, because 3.14 support only
-  exists in recent releases. If PyInstaller errors out on 3.14, build from a Python **3.12 or 3.13**
-  virtual env instead. The app itself doesn't need 3.14.
+- **Python 3.12 is required** (64-bit), for building and for running from source. `build.bat` stops
+  when `.venv-build` is another version.
+  - Why: on Windows, Qt itself (`PyQt5-Qt5`, `PyQtWebEngine-Qt5`) only exists as **5.15.2**. Left
+    unpinned, pip pairs it with the newest bindings (PyQt5 5.15.13, PyQtWebEngine 5.15.8), the mix
+    found on the new PC that crashed in QtWebEngine. The set pinned below matches Qt 5.15.2
+    (PyQt5 5.15.11, PyQtWebEngine 5.15.7, PyQt5-sip 12.15.0); PyQt5-sip 12.15.0 has Windows files
+    up to Python 3.12 only, so 3.13 / 3.14 / 3.15 can't install this set.
+  - Get it: `py install 3.12` (Python Install Manager) or the "Windows installer (64-bit)" of the
+    latest 3.12.x from python.org. Check: `py -3.12 --version`.
+  - The default `py` version does not matter: the venv below is made with `py -3.12` and
+    `build.bat` always uses `.venv-build\Scripts\python.exe`.
 - Build on Windows (same OS family as the booth PC). PyInstaller can't cross-compile.
 
 **Every booth PC (new or reinstalled), once:**
@@ -31,20 +39,26 @@ A fresh venv keeps the exe small and proves every dependency is really installed
 From the `photobooth` folder:
 
 ```bat
-py -m venv .venv-build
+py -3.12 -m venv .venv-build
 .venv-build\Scripts\activate
+python --version
 python -m pip install --upgrade pip
-pip install pyinstaller pyqt5 opencv-python numpy pillow qrcode google-api-python-client google-auth google-auth-oauthlib pywin32 truststore certifi PyQtWebEngine
+pip install PyQt5==5.15.11 PyQt5-Qt5==5.15.2 PyQt5-sip==12.15.0 PyQtWebEngine==5.15.7 PyQtWebEngine-Qt5==5.15.2
+pip install pyinstaller opencv-python numpy pillow qrcode google-api-python-client google-auth google-auth-oauthlib pywin32 truststore certifi
 pip install mediapipe
 pip install cryptography
 ```
+
+`python --version` must say **3.12.x**. An old `.venv-build` made with another Python: delete the
+folder (`rmdir /s /q .venv-build`) and run the lines above again. Keep the Qt line as it is (pinned
+versions, see step 1); don't let pip upgrade it.
 
 `cryptography` is only for the tools (`tools\bca_test.py`, `tools\make_bca_key.py`); the app works without it.
 
 `pyqt5` installs Qt itself as `pyqt5-qt5` (with `plugins\platforms\qwindows.dll`). If that install was
 cut off, the exe stops with `Could not find the Qt platform plugin "windows"`; `build.bat` checks for
 the DLL and shows the repair line:
-`.venv-build\Scripts\python.exe -m pip install --force-reinstall pyqt5 pyqt5-qt5 PyQtWebEngine`.
+`.venv-build\Scripts\python.exe -m pip install --force-reinstall PyQt5==5.15.11 PyQt5-Qt5==5.15.2 PyQt5-sip==12.15.0 PyQtWebEngine==5.15.7 PyQtWebEngine-Qt5==5.15.2`.
 
 `mediapipe`: any recent version (0.10.x or 1.x, every Python 3 version). Install it **inside** `.venv-build` (after `activate`, or `.venv-build\Scripts\python.exe -m pip install mediapipe`), not with `py -m pip`. The face model `models\face_landmarker.task` is in the repo and goes into the exe. mediapipe also installs `opencv-contrib-python`; that is fine (same `cv2`, more modules). If `import cv2` breaks after it, run `pip uninstall -y opencv-python opencv-contrib-python` then `pip install opencv-contrib-python`.
 
