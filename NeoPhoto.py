@@ -78,7 +78,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2027.01.01"
+APP_VERSION = "2027.01.01.2"
 
 
 # --- CONFIG ---
@@ -3769,6 +3769,32 @@ def print_session_image(pil_img, layout=None, password=None, qr_url=None):
 
 
 # ================= BACKGROUND SAVER =================
+VIDEO_FRAME_JPEG_QUALITY = 85    # frames kept for the session videos (re-encoded to mp4 anyway)
+SAVER_PHOTO_MAX_SIDE = 1280      # photos the saver keeps (moving-picture stand-ins, 720 px wide)
+
+
+def pack_video_frame(img):
+    """A camera frame kept in memory for the behind-the-scenes / moving-picture videos,
+    as JPEG bytes: ~78 KB instead of ~1.2 MB raw at 480p (a 60 s session buffer: ~115 MB
+    instead of ~1.8 GB). About 1 ms per frame."""
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, VIDEO_FRAME_JPEG_QUALITY])
+    return buf.tobytes() if ok else img
+
+
+def unpack_video_frame(frame):
+    """The BGR array of a frame from pack_video_frame (an array passes through)."""
+    if isinstance(frame, (bytes, bytearray, memoryview)):
+        return cv2.imdecode(np.frombuffer(frame, np.uint8), cv2.IMREAD_COLOR)
+    return frame
+
+
+def _shrunk(img, max_side):
+    h, w = img.shape[:2]
+    s = max_side / float(max(h, w))
+    return cv2.resize(img, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA) \
+        if s < 1.0 else img.copy()
+
+
 class BackgroundSaverThread(QThread):
     """Encodes BTS + Moving-picture videos off the UI thread, then triggers
     upload. GIF generation removed (too heavy at high cam res)."""
@@ -3785,7 +3811,9 @@ class BackgroundSaverThread(QThread):
         self._mov_path    = mov_mp4_path
         self._bts_buffer  = list(bts_buffer)
         self._moving_clips = [list(c) if c else None for c in moving_clips]
-        self._captured_frames = [f.copy() for f in captured_frames]
+        # Only stand-ins for poses without a clip, drawn into a 720 px wide video: no need
+        # for full-size copies (~70 MB each from a DSLR).
+        self._captured_frames = [_shrunk(f, SAVER_PHOTO_MAX_SIDE) for f in captured_frames]
         self._video_fps   = video_fps
         self._bts_speed   = bts_speed
         self._bts_max_d   = bts_max_duration_s
@@ -3833,14 +3861,15 @@ class BackgroundSaverThread(QThread):
             picked_idx = [0]
         else:
             picked_idx = [int(round(i * (n_src - 1) / (n_out - 1))) for i in range(n_out)]
-        h, w = src[0].shape[:2]
+        h, w = unpack_video_frame(src[0]).shape[:2]
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         writer = cv2.VideoWriter(str(mp4_path), fourcc, fps, (w, h))
         if not writer.isOpened():
             raise RuntimeError("Cannot open VideoWriter")
         tracker = stickers.LiveTracker(every=1) if self._sticker_id else None
         for i in picked_idx:
-            writer.write(tracker.draw(src[i], self._sticker_id) if tracker else src[i])
+            frame = unpack_video_frame(src[i])
+            writer.write(tracker.draw(frame, self._sticker_id) if tracker else frame)
         writer.release()
 
     def _write_moving(self, mp4_path):
@@ -3865,9 +3894,14 @@ class BackgroundSaverThread(QThread):
             else:
                 frames_src = [np.zeros((rects[slot_idx][3], rects[slot_idx][2], 3), dtype=np.uint8)]
             clips_src.append(frames_src)
-        if self._sticker_id:
-            clips_src = [[tr.draw(f, self._sticker_id) for f in clip]
-                         for clip, tr in ((c, stickers.LiveTracker(every=1)) for c in clips_src)]
+        # Frames are unpacked one at a time while writing (not all clips at once); the
+        # sticker trackers still see each clip's frames in order.
+        trackers = [stickers.LiveTracker(every=1) for _ in clips_src] if self._sticker_id else None
+
+        def cell(slot_idx, t):
+            f = unpack_video_frame(clips_src[slot_idx][t])
+            return trackers[slot_idx].draw(f, self._sticker_id) if trackers else f
+
         clip_len = min(len(c) for c in clips_src)
         if clip_len < 1:
             clip_len = 1
@@ -3907,7 +3941,7 @@ class BackgroundSaverThread(QThread):
             canvas = Image.new("RGBA", (out_w, out_h), (255, 255, 255, 255))
             if has_transparent_slots:
                 for slot_idx in range(min(len(clips_src), len(scaled_rects))):
-                    cell_frame_bgr = clips_src[slot_idx][t]
+                    cell_frame_bgr = cell(slot_idx, t)
                     sxp, syp, swp, shp = scaled_rects[slot_idx]
                     cell_resized = crop_center_to_aspect(cell_frame_bgr, swp, shp, fit_mode=self._fit_mode)
                     cell_rgb = cv2.cvtColor(cell_resized, cv2.COLOR_BGR2RGB)
@@ -3917,7 +3951,7 @@ class BackgroundSaverThread(QThread):
             else:
                 canvas.paste(overlay_small, (0, 0), overlay_small)
                 for slot_idx in range(min(len(clips_src), len(scaled_rects))):
-                    cell_frame_bgr = clips_src[slot_idx][t]
+                    cell_frame_bgr = cell(slot_idx, t)
                     sxp, syp, swp, shp = scaled_rects[slot_idx]
                     cell_resized = crop_center_to_aspect(cell_frame_bgr, swp, shp, fit_mode=self._fit_mode)
                     cell_rgb = cv2.cvtColor(cell_resized, cv2.COLOR_BGR2RGB)
@@ -7259,7 +7293,8 @@ class MainWindow(QMainWindow):
                     new_h = int(round(rh * (target_short / rw)))
                 if new_w % 2: new_w -= 1
                 if new_h % 2: new_h -= 1
-                small = cv2.resize(raw_frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+                small = pack_video_frame(
+                    cv2.resize(raw_frame, (new_w, new_h), interpolation=cv2.INTER_AREA))
                 bts_cap = int(self.video_fps * 60.0)
                 if len(self.bts_buffer) < bts_cap:
                     self.bts_buffer.append(small)
