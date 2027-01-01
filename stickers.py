@@ -14,15 +14,23 @@ extra tilt in degrees (optional). shadow: strength of the soft shadow it casts
 name for the picker tabs.
 New stickers need no code: add the PNG and a line in stickers.json.
 
+App updates: the stickers folder next to the exe (copied at install) wins over the
+pack built into the exe, and an update from Drive only replaces the exe. So at start,
+when the built-in pack differs from the one last copied into that folder, it is copied
+over (_refresh_from_app): new and redesigned stickers reach updated booths, and
+stickers only that folder has (your own additions) stay.
+
 Faces come from find_faces: YuNet boxes, eyes / nose / mouth from the MediaPipe
 face mesh when available (follows a tilted head), else YuNet's own points.
 LiveTracker smooths positions between camera frames so stickers don't jitter.
 """
 
+import hashlib
 import json
 import logging
 import math
 import os
+import shutil
 import sys
 import threading
 
@@ -38,20 +46,99 @@ DEFAULT_SHADOW = 0.22    # soft shadow under a sticker; "shadow": 0 in a part tu
 _lock = threading.Lock()
 _catalog = None          # [sticker dict], loaded once
 _images = {}             # file name -> BGRA array
+_dir_lock = threading.Lock()
+_dir = None              # folder chosen (and refreshed) once per run
+
+PACK_MARKER = ".pack-from-app.json"   # in stickers\ next to the exe: the built-in pack last copied
+
+
+def _pack_fingerprint(folder):
+    """Content hash of a sticker pack: stickers.json and every file in the folder."""
+    h = hashlib.sha1()
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if name.startswith(".") or not os.path.isfile(path):
+            continue
+        h.update(name.encode("utf-8") + b"\0")
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+    return h.hexdigest()
+
+
+def _read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _refresh_from_app(local, bundled):
+    """Bring the pack built into the exe into stickers\\ next to the exe when it changed
+    since it was last copied there. Files with the same name are replaced; stickers.json
+    becomes the built-in list plus the stickers only this folder has (not ones an earlier
+    built-in pack brought and the new one dropped). True when local is up to date."""
+    marker_path = os.path.join(local, PACK_MARKER)
+    marker = _read_json(marker_path, {})
+    fingerprint = _pack_fingerprint(bundled)
+    if marker.get("fingerprint") == fingerprint:
+        return True
+    try:
+        new = _read_json(os.path.join(bundled, "stickers.json"), None)
+        if not isinstance(new, dict) or not isinstance(new.get("stickers"), list):
+            raise ValueError("built-in stickers.json unreadable")
+        old = _read_json(os.path.join(local, "stickers.json"), {})
+        new_ids = {st.get("id") for st in new["stickers"]}
+        from_app_before = set(marker.get("ids") or [])
+        own = [st for st in (old.get("stickers") or []) if isinstance(st, dict)
+               and st.get("id") not in new_ids and st.get("id") not in from_app_before]
+        copied = 0
+        for name in os.listdir(bundled):
+            src = os.path.join(bundled, name)
+            if name == "stickers.json" or name.startswith(".") or not os.path.isfile(src):
+                continue
+            shutil.copy2(src, os.path.join(local, name))
+            copied += 1
+        merged = dict(new, stickers=new["stickers"] + own)
+        tmp = os.path.join(local, "stickers.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(merged, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, os.path.join(local, "stickers.json"))
+        with open(marker_path, "w", encoding="utf-8") as f:
+            json.dump({"fingerprint": fingerprint, "ids": sorted(i for i in new_ids if i)}, f)
+        LOG.info(f"[STICKER] pack from the app copied to {local}: {copied} file(s), "
+                 f"{len(new['stickers'])} sticker(s)" + (f" + {len(own)} of this booth's own" if own else ""))
+        return True
+    except Exception as e:
+        LOG.warning(f"[STICKER] cannot update {local} from the app's pack ({e}); "
+                    f"using the pack inside the app")
+        return False
 
 
 def _sticker_dir():
-    """stickers/ next to the app (your own set), else the copy built into the exe."""
-    dirs = []
-    if getattr(sys, "frozen", False):
-        dirs.append(os.path.join(os.path.dirname(sys.executable), "stickers"))
-        if getattr(sys, "_MEIPASS", None):
-            dirs.append(os.path.join(sys._MEIPASS, "stickers"))
-    dirs.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stickers"))
-    for d in dirs:
-        if os.path.exists(os.path.join(d, "stickers.json")):
-            return d
-    return dirs[0]
+    """stickers/ next to the app (your own set, kept up to date with the app's pack),
+    else the copy built into the exe."""
+    global _dir
+    with _dir_lock:
+        if _dir is not None:
+            return _dir
+        dirs = []
+        local = bundled = None
+        if getattr(sys, "frozen", False):
+            local = os.path.join(os.path.dirname(sys.executable), "stickers")
+            dirs.append(local)
+            if getattr(sys, "_MEIPASS", None):
+                bundled = os.path.join(sys._MEIPASS, "stickers")
+                dirs.append(bundled)
+        dirs.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stickers"))
+        has = lambda d: d is not None and os.path.exists(os.path.join(d, "stickers.json"))
+        if has(local) and has(bundled) and os.path.abspath(local) != os.path.abspath(bundled):
+            if not _refresh_from_app(local, bundled):
+                _dir = bundled
+                return _dir
+        _dir = next((d for d in dirs if has(d)), dirs[0])
+        return _dir
 
 
 def file_path(file_name):

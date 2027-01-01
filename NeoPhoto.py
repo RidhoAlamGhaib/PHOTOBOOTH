@@ -23,6 +23,7 @@ import json
 import threading
 import logging
 import traceback
+import gc
 from pathlib import Path
 from functools import partial
 
@@ -77,7 +78,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2026.12.31"
+APP_VERSION = "2027.01.01"
 
 
 # --- CONFIG ---
@@ -11120,6 +11121,28 @@ class MainWindow(QMainWindow):
         self.preview_label.setPixmap(QPixmap())
         self._reset_slots()
         self.stack.setCurrentIndex(self.SCREEN_HOME)
+        self._free_last_session()
+
+    def _free_last_session(self):
+        """Let go of the last session's photos once the booth is back home. They used to stay
+        until the next session saved, so a session ran with two sessions' photos in memory
+        (full size: ~70 MB each from a DSLR). Rebound, not cleared in place: the saver and
+        individual-photo jobs still running keep their own copies and finish normally."""
+        self._pending_all_shots = []
+        self._pending_picked = []
+        self._pending_shot_stickers = []
+        self._pending_shot_costars = []
+        self._shot_sticker = {}
+        self._shot_costar = {}
+        self._bty_cache = {}
+        self._face_cache = {}
+        self._stk_cache = {}
+        self.thumbnail_cache = {}
+        self._fp_thumb_cache = {}
+        self._pick_pix = []
+        self._fp_base_pix = None
+        gc.collect()
+        _log_memory("home")
 
     def closeEvent(self, event):
         self._shutdown()

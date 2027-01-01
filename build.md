@@ -177,6 +177,10 @@ copy /Y config.json dist\NeoPhoto\
 `stickers\`, `foto_bareng\` and `models\` are also built into the exe (`--add-data`) as a fallback: face stickers
 and face detection work even if those folders are missing on the booth PC. A `stickers\` folder
 next to the exe wins over the built-in set, so new stickers can be added without rebuilding.
+An update from Drive only replaces the exe, so at start the app copies its built-in pack into that
+folder whenever the pack changed (new / redesigned stickers reach updated booths); stickers only that
+folder has stay. It remembers what it copied in `stickers\.pack-from-app.json`. Log:
+`[STICKER] pack from the app copied to ...`.
 
 Copy these too **if you have them**:
 
