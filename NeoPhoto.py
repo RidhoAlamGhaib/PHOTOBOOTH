@@ -78,7 +78,7 @@ from PyQt5.QtGui import (QPixmap, QImage, QIcon, QFont, QFontMetrics, QPainter, 
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 # Version of this build. Raise it before building an update (tools/publish_update.py reads it).
-APP_VERSION = "2027.01.01.3"
+APP_VERSION = "2027.01.01.4"
 
 
 # --- CONFIG ---
@@ -468,6 +468,10 @@ _FALLBACK_DEFAULTS = {
     # photo inside its hole on the frame screen. false = old behaviour (cut at capture).
     "capture": {
         "full_frame": True,
+        # Full-frame shooting: the live view shows only the part that fills the frame
+        # hole (the photo, videos and clips are still the whole camera frame). False:
+        # the whole camera view with the rest dimmed.
+        "crop_preview": True,
         # Live view before the first shot: guests pick a sticker and press MULAI FOTO;
         # a paid session starts by itself after this many seconds.
         "ready_seconds": 60,
@@ -806,6 +810,7 @@ SETTINGS_SPEC = [
         ("session_timer.max_extends", "Maks. tambah waktu per bagian (foto / pilih & frame)", "int", None),
         ("countdown_seconds", "Hitung mundur (detik)", "int", None),
         ("camera_warmup_seconds", "Persiapan kamera (detik)", "int", None),
+        ("capture.crop_preview", "Layar kamera dipotong pas lubang frame (foto tetap diambil penuh)", "choice", _YES_NO),
         ("capture.mode", "Mode foto", "choice",
          [("normal", "Normal: review tiap foto"), ("continuous", "Beruntun: pilih di akhir")]),
         ("capture.continuous_countdown", "Hitung mundur pose berikutnya, mode beruntun (detik)", "int", None),
@@ -2755,6 +2760,24 @@ def crop_center_to_aspect(img_bgr, target_w, target_h, fit_mode="cover", pad_col
 
 def _full_frame():
     return bool((CONFIG.get("capture", {}) or {}).get("full_frame", True))
+
+
+def _crop_preview():
+    """Live view cut to the frame hole of the pose instead of dimming the rest."""
+    return _full_frame() and bool((CONFIG.get("capture", {}) or {}).get("crop_preview", True))
+
+
+def center_crop_to_aspect(img, aspect):
+    """The middle part of img with width / height = aspect (no resize): the same part
+    _draw_frame_guide marks."""
+    h, w = img.shape[:2]
+    if w / float(h) > aspect:
+        nw = max(1, int(round(h * aspect)))
+        x0 = (w - nw) // 2
+        return img[:, x0:x0 + nw]
+    nh = max(1, int(round(w / aspect)))
+    y0 = (h - nh) // 2
+    return img[y0:y0 + nh]
 
 
 ADJUST_ZOOM_MAX = 4.0
@@ -7153,7 +7176,9 @@ class MainWindow(QMainWindow):
         else:
             preview_aspect = 3 / 4
         raw = getattr(self, "_last_uncropped_frame", None)
-        if _full_frame() and raw is not None:
+        if _crop_preview():
+            preview_aspect = self._live_pose_aspect()                     # cut to the frame hole
+        elif _full_frame() and raw is not None:
             preview_aspect = raw.shape[1] / float(max(1, raw.shape[0]))   # whole camera frame
         N = max(1, min(MAX_SLOTS, self.total_shots))
         thumb_strip_h = 130 if N > 0 else 0
@@ -7324,6 +7349,16 @@ class MainWindow(QMainWindow):
             h = self.preview_label.height()
         if w < 10 or h < 10:
             return
+        if _crop_preview() and not is_cropped:
+            # Only the part that fills the frame hole (the photo itself stays whole);
+            # the box takes this pose's shape when it changes.
+            pa = self._live_pose_aspect()
+            frame = center_crop_to_aspect(frame, pa)
+            is_cropped = True
+            if abs(pa - getattr(self, "_fit_cam_aspect", 0.0)) > 0.01:
+                self._fit_cam_aspect = pa
+                self._fit_capture_layout()
+                w, h = self.preview_label.width(), self.preview_label.height()
         if _full_frame() and not is_cropped:
             # The live view box follows the camera's own shape once it is known.
             fa = frame.shape[1] / float(max(1, frame.shape[0]))
@@ -7379,6 +7414,12 @@ class MainWindow(QMainWindow):
         if _full_frame() and not is_cropped:
             self._draw_frame_guide(pixmap)
         self.preview_label.setPixmap(pixmap)
+
+    def _live_pose_aspect(self):
+        """Width / height of the frame hole the photo being shot goes into."""
+        pose_idx = (self.current_step - 1) % max(1, self.shots_per_session)
+        a = self.pose_aspects[pose_idx] if pose_idx < len(self.pose_aspects) else None
+        return a or 3 / 4
 
     def _draw_frame_guide(self, pixmap):
         """Full-frame shooting: mark the part that fills the frame hole when the
